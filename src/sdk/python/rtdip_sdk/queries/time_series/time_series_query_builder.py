@@ -690,6 +690,9 @@ class TimeSeriesQueryBuilder:
 
         Returns:
             DataFrame: A dataframe of time weighted averages timeseries data
+
+        A non-aligned end date creates a final partial interval ending at the
+        requested end date for every step mode.
         """
         time_weighted_average_parameters = {
             "source": self.data_source,

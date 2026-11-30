@@ -48,13 +48,15 @@ REQUEST_GROUPS = {
         "tags": ["CA:SCM:FI3542", "CA:SCM:FI30006", "CA:SCM:FI1123", "CA:SCM:FI1051", "CA:SCM:FC3114", "CA:SCM:FC3108"],
     },
 }
-# START_DATE = "2025-05-01T06:00:00.000000000Z"
-# END_DATE = "2025-10-31T06:00:00.000000000Z"
-START_DATE = "2026-12-01T06:00:00.000000000Z"
-END_DATE = "2026-10-31T06:00:00.000000000Z"
+START_DATE = "2025-05-01T06:00:00.000000000Z"
+END_DATE = "2025-10-31T06:00:00.000000000Z"
+# START_DATE = "2026-05-01T06:00:00.000000000Z"
+# END_DATE = "2026-10-31T06:00:00.000000000Z"
 # Raw returns every event; dense tags (~1/min) over months produce millions of rows.
-RAW_START_DATE = "2026-10-24T06:00:00.000000000Z"
-RAW_END_DATE = "2026-10-31T06:00:00.000000000Z"
+# RAW_START_DATE = "2026-10-24T06:00:00.000000000Z"
+# RAW_END_DATE = "2026-10-31T06:00:00.000000000Z"
+RAW_START_DATE = "2025-10-24T06:00:00.000000000Z"
+RAW_END_DATE = "2025-10-31T06:00:00.000000000Z"
 TIME_INTERVAL_RATE = 1
 TIME_INTERVAL_UNIT = "day"
 INCLUDE_BAD_DATA = "true"
@@ -211,6 +213,11 @@ def timed_get(session, tokens, endpoint, params):
 
 
 def capture(label: str):
+    for start, end in ((START_DATE, END_DATE), (RAW_START_DATE, RAW_END_DATE)):
+        start_datetime = datetime.fromisoformat(start.replace("Z", "+00:00"))
+        end_datetime = datetime.fromisoformat(end.replace("Z", "+00:00"))
+        if start_datetime > end_datetime:
+            raise ValueError(f"Start date must not be after end date: {start} > {end}")
     tokens = TokenProvider()
     run_dir = RESULTS_DIR / f"{label}_{datetime.now():%Y%m%d_%H%M%S}"
     run_dir.mkdir(parents=True)

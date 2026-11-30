@@ -89,6 +89,28 @@ def test_time_weighted_average_metadata_step(mocker: MockerFixture):
     assert "boundary_times AS" in expected_twa_query(MOCKED_TWA_PARAMETER_DICT)
 
 
+@pytest.mark.parametrize("case_insensitive", [False, True])
+def test_time_weighted_average_metadata_scans_filter_requested_tags(case_insensitive):
+    parameters = {
+        **MOCKED_TWA_PARAMETER_DICT,
+        "tag_names": ["tag-a", "tag-b"],
+        "step": "metadata",
+        "step_was_provided": True,
+        "case_insensitivity_tag_search": case_insensitive,
+        "pivot": True,
+    }
+    query = expected_twa_query(parameters)
+    tag_filter = (
+        "UPPER(`TagName`) IN ('TAG-A', 'TAG-B')"
+        if case_insensitive
+        else "`TagName` IN ('tag-a', 'tag-b')"
+    )
+    linear_scan = query.split("source_events AS (", 1)[1].split("boundary_times AS (", 1)[0]
+    step_scan = query.split("step_raw_events AS (", 1)[1].split("raw_events AS (", 1)[0]
+    assert tag_filter in linear_scan
+    assert tag_filter in step_scan
+
+
 def test_time_weighted_average_corrected_ctes_are_closed():
     for step in ("false", "metadata"):
         parameters = MOCKED_TWA_PARAMETER_DICT.copy()
@@ -113,6 +135,9 @@ def test_metadata_boundary_probe_qualifies_tag_column():
     assert "GROUP BY requested.`TagName`" in query
     assert "IFNULL(m.Step, false) OR" in query
     assert "LEFT JOIN (SELECT *" in query
+    assert "AND `EventTime` <= to_timestamp('2011-01-01T00:00:00+00:00'))" in query
+    assert "OR (`EventTime` >= to_timestamp('2011-01-02T23:59:59+00:00')" in query
+    assert query.count("(") == query.count(")")
     json_query = _build_twa_boundary_probe({**parameters, "to_json": True}, 7)
     assert json_query.startswith("SELECT to_json(struct(*)) AS Value FROM (")
 
@@ -136,6 +161,54 @@ def test_linear_twa_includes_raw_events_in_window_integration():
     assert "GROUP BY `TagName`, `window_start`" in query
     assert "ORDER BY `EventTime` DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW" in query
     assert "UNBOUNDED FOLLOWING" not in query
+    assert "explode(array_union(sequence(" in query
+
+
+def test_linear_twa_multiple_tags_use_compact_timeline():
+    parameters = {
+        **MOCKED_TWA_PARAMETER_DICT,
+        "tag_names": ["tag-a", "tag-b"],
+        "step": "false",
+        "pivot": False,
+        "display_uom": False,
+    }
+    query = expected_twa_query(parameters)
+    assert "s.`TagName` IN ('tag-a', 'tag-b')" in query
+    assert "explode(array('tag-a', 'tag-b')) AS `TagName`" in query
+    assert "GROUP BY `TagName`, `window_start`" in query
+    assert "LEFT ANTI JOIN date_array" not in query
+
+
+def test_linear_twa_compact_uses_independent_boundary_windows():
+    parameters = {
+        **MOCKED_TWA_PARAMETER_DICT,
+        "tag_names": ["tag-a", "tag-b"],
+        "step": "false",
+        "pivot": False,
+        "display_uom": False,
+        "_linear_previous_window_length": 7,
+        "_linear_next_window_length": 366,
+    }
+    query = expected_twa_query(parameters)
+    assert "timestampadd(day, -7, to_timestamp(" in query
+    assert "timestampadd(day, 366, to_timestamp(" in query
+
+
+def test_metadata_twa_multiple_tags_use_per_tag_compact_step():
+    parameters = {
+        **MOCKED_TWA_PARAMETER_DICT,
+        "tag_names": ["tag-a", "tag-b"],
+        "step": "metadata",
+        "step_was_provided": True,
+        "pivot": False,
+        "display_uom": False,
+    }
+    query = expected_twa_query(parameters)
+    assert "s.`TagName` IN ('tag-a', 'tag-b')" in query
+    assert "explode(array('tag-a', 'tag-b')) AS `TagName`" in query
+    assert "metadata_modes AS" in query
+    assert "LEFT JOIN metadata_modes" in query
+    assert "GROUP BY `TagName`, `window_start`" in query
 
 
 def test_compact_twa_case_status_and_pagination():
@@ -163,6 +236,38 @@ def test_linear_twa_noncompact_includes_raw_events(mode, step):
         parameters["pivot"] = False
     query = expected_twa_query(parameters)
     assert "FROM raw_events b LEFT ANTI JOIN date_array a" in query
+    assert "FROM date_array_base UNION SELECT from_utc_timestamp" in query
+
+
+@pytest.mark.parametrize("mode", ["compact", "pivot", "display_uom"])
+@pytest.mark.parametrize("step", ["false", "metadata"])
+def test_linear_twa_includes_non_aligned_end_boundary(mode, step):
+    parameters = {
+        **MOCKED_TWA_PARAMETER_DICT,
+        "step": step,
+        "step_was_provided": True,
+        "end_date": "2011-01-02T03:00:00+00:00",
+        "pivot": mode == "pivot",
+        "display_uom": mode == "display_uom",
+    }
+    query = expected_twa_query(parameters)
+    if mode == "compact":
+        assert "array(from_utc_timestamp(to_timestamp('2011-01-02T03:00:00+00:00'), '+0000'))" in query
+    else:
+        assert 'UNION SELECT from_utc_timestamp(to_timestamp("2011-01-02T03:00:00+00:00"), "+0000")' in query
+
+
+@pytest.mark.parametrize("step,provided", [(None, False), ("true", True), ("metadata", False), ("metadata", True)])
+def test_twa_legacy_modes_include_non_aligned_end_boundary(step, provided):
+    parameters = {
+        **MOCKED_TWA_PARAMETER_DICT,
+        "step": step,
+        "step_was_provided": provided,
+        "end_date": "2011-01-02T03:00:00+00:00",
+        "pivot": True,
+    }
+    query = expected_twa_query(parameters)
+    assert 'UNION SELECT from_utc_timestamp(to_timestamp("2011-01-02T03:00:00+00:00"), "+0000")' in query
 
 
 def test_time_weighted_average_adaptive_sql_has_private_boundary_marker():
@@ -261,6 +366,163 @@ def test_time_weighted_average_adaptive_boundary_search(
     assert isinstance(result, pd.DataFrame)
 
 
+@pytest.mark.parametrize("result_type", ["dataframe", "json"])
+def test_time_weighted_average_probes_only_unresolved_tags(mocker, result_type):
+    parameters = {
+        **MOCKED_TWA_PARAMETER_DICT,
+        "tag_names": ["tag-a", "tag-b", "tag-c"],
+        "step": "false",
+        "step_was_provided": True,
+        "case_insensitivity_tag_search": True,
+        "pivot": False,
+        "display_uom": False,
+    }
+    parameters.pop("window_length")
+    parameters.pop("window_length_was_provided", None)
+    probes = []
+    side_probes = []
+    final_queries = []
+
+    def build_probe(query_parameters, window):
+        probes.append((window, query_parameters["tag_names"].copy()))
+        side_probes.append((
+            query_parameters["_twa_previous_tags"].copy(),
+            query_parameters["_twa_next_tags"].copy(),
+        ))
+        return "probe"
+
+    def build_query(query_parameters, query_type):
+        final_queries.append(query_parameters.copy())
+        return "twa"
+
+    mocker.patch(
+        "src.sdk.python.rtdip_sdk.queries.time_series.time_weighted_average._build_twa_boundary_probe",
+        side_effect=build_probe,
+    )
+    mocker.patch(
+        "src.sdk.python.rtdip_sdk.queries.time_series.time_weighted_average._query_builder",
+        side_effect=build_query,
+    )
+
+    class Cursor:
+        def execute(self, query):
+            self.query = query
+
+        def fetch_all(self):
+            if self.query == "twa":
+                return pd.DataFrame({"Value": [1.0]})
+            window, requested = probes[-1]
+            rows = [
+                {"TagName": tag.upper(), "HasPrevious": int(tag in side_probes[-1][0]),
+                 "HasNext": int(tag == "tag-a" or (tag == "tag-b" and window >= 30))}
+                for tag in requested
+            ]
+            if result_type == "dataframe":
+                return pd.DataFrame(rows)
+            return {"data": ",".join(json.dumps(row) for row in rows)}
+
+        def close(self):
+            pass
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+        def close(self):
+            pass
+
+    time_weighted_average_get(Connection(), parameters)
+
+    assert probes == [
+        (7, ["tag-a", "tag-b", "tag-c"]),
+        (30, ["tag-b", "tag-c"]),
+        (180, ["tag-c"]),
+        (366, ["tag-c"]),
+    ]
+    assert side_probes == [
+        (["tag-a", "tag-b", "tag-c"], ["tag-a", "tag-b", "tag-c"]),
+        ([], ["tag-b", "tag-c"]),
+        ([], ["tag-c"]),
+        ([], ["tag-c"]),
+    ]
+    assert [(query["_linear_window_length"], query["tag_names"]) for query in final_queries] == [
+        (7, ["tag-a"]), (30, ["tag-b"]), (366, ["tag-c"])
+    ]
+    assert [
+        (query["_linear_previous_window_length"], query["_linear_next_window_length"])
+        for query in final_queries
+    ] == [(7, 7), (7, 30), (7, 366)]
+
+
+def test_metadata_twa_keeps_step_tags_and_tracks_linear_boundaries(mocker):
+    parameters = {
+        **MOCKED_TWA_PARAMETER_DICT,
+        "tag_names": ["stepped", "linear"],
+        "step": "metadata",
+        "step_was_provided": True,
+        "pivot": False,
+        "display_uom": False,
+    }
+    parameters.pop("window_length")
+    parameters.pop("window_length_was_provided", None)
+    probes = []
+    final_queries = []
+
+    def build_probe(query_parameters, window):
+        probes.append((window, query_parameters["tag_names"].copy()))
+        return "probe"
+
+    def build_query(query_parameters, query_type):
+        final_queries.append(query_parameters.copy())
+        return "twa"
+
+    mocker.patch(
+        "src.sdk.python.rtdip_sdk.queries.time_series.time_weighted_average._build_twa_boundary_probe",
+        side_effect=build_probe,
+    )
+    mocker.patch(
+        "src.sdk.python.rtdip_sdk.queries.time_series.time_weighted_average._query_builder",
+        side_effect=build_query,
+    )
+
+    class Cursor:
+        def execute(self, query):
+            self.query = query
+
+        def fetch_all(self):
+            if self.query == "twa":
+                return pd.DataFrame({"Value": [1.0]})
+            if probes[-1][0] == 7:
+                return pd.DataFrame([
+                    {"TagName": "stepped", "HasPrevious": 1, "HasNext": 1,
+                     "HasPreviousEvent": 0, "HasNextEvent": 0, "IsStep": 1},
+                    {"TagName": "linear", "HasPrevious": 1, "HasNext": 0,
+                     "HasPreviousEvent": 1, "HasNextEvent": 0, "IsStep": 0},
+                ])
+            return pd.DataFrame([
+                {"TagName": "linear", "HasPrevious": 0, "HasNext": 1,
+                 "HasPreviousEvent": 0, "HasNextEvent": 1, "IsStep": 0},
+            ])
+
+        def close(self):
+            pass
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+        def close(self):
+            pass
+
+    time_weighted_average_get(Connection(), parameters)
+
+    assert probes == [(7, ["stepped", "linear"]), (30, ["linear"])]
+    assert [
+        (query["tag_names"], query["_linear_previous_window_length"], query["_linear_next_window_length"])
+        for query in final_queries
+    ] == [(["stepped"], 30, 0), (["linear"], 7, 30)]
+
+
 def test_time_weighted_average_paginates_combined_tags(mocker: MockerFixture):
     parameters = {
         **MOCKED_TWA_PARAMETER_DICT,
@@ -275,7 +537,7 @@ def test_time_weighted_average_paginates_combined_tags(mocker: MockerFixture):
 
     def build_query(query_parameters, query_type):
         executed_parameters.append(query_parameters.copy())
-        return query_parameters["tag_names"][0]
+        return "|".join(query_parameters["tag_names"])
 
     mocker.patch(
         "src.sdk.python.rtdip_sdk.queries.time_series.time_weighted_average._query_builder",
@@ -284,11 +546,20 @@ def test_time_weighted_average_paginates_combined_tags(mocker: MockerFixture):
 
     class Cursor:
         def execute(self, query):
-            self.tag = query
+            self.tags = query.split("|")
 
         def fetch_all(self):
-            row = json.dumps({"TagName": self.tag, "EventTime": "2025-01-01", "Value": 1})
-            return {"data": row, "sample_row": row, "count": 1}
+            rows = [
+                json.dumps(
+                    {"TagName": tag, "EventTime": "2025-01-01", "Value": 1}
+                )
+                for tag in self.tags
+            ]
+            return {
+                "data": ",".join(rows),
+                "sample_row": rows[0],
+                "count": len(rows),
+            }
 
         def close(self):
             pass
@@ -301,10 +572,67 @@ def test_time_weighted_average_paginates_combined_tags(mocker: MockerFixture):
             pass
 
     result = time_weighted_average_get(Connection(), parameters)
+    assert len(executed_parameters) == 1
+    assert executed_parameters[0]["tag_names"] == ["B", "A"]
     assert all(item.get("limit") is None and item.get("offset") is None for item in executed_parameters)
     assert result["count"] == 1
     assert json.loads(result["data"])["TagName"] == "B"
     assert json.loads(result["sample_row"])["TagName"] == "B"
+
+
+def test_time_weighted_average_batches_large_tag_lists(mocker: MockerFixture):
+    tag_names = [f"tag-{index:03}" for index in range(205)]
+    executed_batches = []
+
+    def build_query(query_parameters, query_type):
+        executed_batches.append(query_parameters["tag_names"])
+        return "|".join(query_parameters["tag_names"])
+
+    mocker.patch(
+        "src.sdk.python.rtdip_sdk.queries.time_series.time_weighted_average._query_builder",
+        side_effect=build_query,
+    )
+
+    class Cursor:
+        def execute(self, query):
+            self.tags = query.split("|")
+
+        def fetch_all(self):
+            rows = [
+                json.dumps(
+                    {"TagName": tag, "EventTime": "2025-01-01", "Value": 1}
+                )
+                for tag in self.tags
+            ]
+            return {
+                "data": ",".join(rows),
+                "sample_row": rows[0],
+                "count": len(rows),
+            }
+
+        def close(self):
+            pass
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+        def close(self):
+            pass
+
+    parameters = {
+        **MOCKED_TWA_PARAMETER_DICT,
+        "tag_names": tag_names,
+        "step": "true",
+        "display_uom": False,
+        "pivot": False,
+    }
+    result = time_weighted_average_get(Connection(), parameters)
+
+    assert [len(batch) for batch in executed_batches] == [100, 100, 5]
+    assert [tag for batch in executed_batches for tag in batch] == tag_names
+    assert result["count"] == len(tag_names)
+    assert len(json.loads(f"[{result['data']}]") ) == len(tag_names)
 
 
 def test_time_weighted_average_fixed_window_and_legacy_mode_do_not_retry(
