@@ -105,7 +105,9 @@ def test_time_weighted_average_metadata_scans_filter_requested_tags(case_insensi
         if case_insensitive
         else "`TagName` IN ('tag-a', 'tag-b')"
     )
-    linear_scan = query.split("source_events AS (", 1)[1].split("boundary_times AS (", 1)[0]
+    linear_scan = query.split("source_events AS (", 1)[1].split(
+        "boundary_times AS (", 1
+    )[0]
     step_scan = query.split("step_raw_events AS (", 1)[1].split("raw_events AS (", 1)[0]
     assert tag_filter in linear_scan
     assert tag_filter in step_scan
@@ -159,7 +161,10 @@ def test_linear_twa_includes_raw_events_in_window_integration():
     assert "FROM raw_events" in query
     assert "window_start" in query
     assert "GROUP BY `TagName`, `window_start`" in query
-    assert "ORDER BY `EventTime` DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW" in query
+    assert (
+        "ORDER BY `EventTime` DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"
+        in query
+    )
     assert "UNBOUNDED FOLLOWING" not in query
     assert "explode(array_union(sequence(" in query
 
@@ -231,7 +236,12 @@ def test_compact_twa_case_status_and_pagination():
 @pytest.mark.parametrize("mode", ["pivot", "display_uom"])
 @pytest.mark.parametrize("step", ["false", "metadata"])
 def test_linear_twa_noncompact_includes_raw_events(mode, step):
-    parameters = {**MOCKED_TWA_PARAMETER_DICT, "step": step, "step_was_provided": True, mode: True}
+    parameters = {
+        **MOCKED_TWA_PARAMETER_DICT,
+        "step": step,
+        "step_was_provided": True,
+        mode: True,
+    }
     if mode == "display_uom":
         parameters["pivot"] = False
     query = expected_twa_query(parameters)
@@ -252,12 +262,21 @@ def test_linear_twa_includes_non_aligned_end_boundary(mode, step):
     }
     query = expected_twa_query(parameters)
     if mode == "compact":
-        assert "array(from_utc_timestamp(to_timestamp('2011-01-02T03:00:00+00:00'), '+0000'))" in query
+        assert (
+            "array(from_utc_timestamp(to_timestamp('2011-01-02T03:00:00+00:00'), '+0000'))"
+            in query
+        )
     else:
-        assert 'UNION SELECT from_utc_timestamp(to_timestamp("2011-01-02T03:00:00+00:00"), "+0000")' in query
+        assert (
+            'UNION SELECT from_utc_timestamp(to_timestamp("2011-01-02T03:00:00+00:00"), "+0000")'
+            in query
+        )
 
 
-@pytest.mark.parametrize("step,provided", [(None, False), ("true", True), ("metadata", False), ("metadata", True)])
+@pytest.mark.parametrize(
+    "step,provided",
+    [(None, False), ("true", True), ("metadata", False), ("metadata", True)],
+)
 def test_twa_legacy_modes_include_non_aligned_end_boundary(step, provided):
     parameters = {
         **MOCKED_TWA_PARAMETER_DICT,
@@ -267,7 +286,10 @@ def test_twa_legacy_modes_include_non_aligned_end_boundary(step, provided):
         "pivot": True,
     }
     query = expected_twa_query(parameters)
-    assert 'UNION SELECT from_utc_timestamp(to_timestamp("2011-01-02T03:00:00+00:00"), "+0000")' in query
+    assert (
+        'UNION SELECT from_utc_timestamp(to_timestamp("2011-01-02T03:00:00+00:00"), "+0000")'
+        in query
+    )
 
 
 def test_time_weighted_average_adaptive_sql_has_private_boundary_marker():
@@ -341,7 +363,10 @@ def test_time_weighted_average_adaptive_boundary_search(
                 return pd.DataFrame({"Value": [1.0]})
             complete = bool(self.boundary_flag == 0)
             return pd.DataFrame(
-                {"HasPrevious": [1 if complete else 0], "HasNext": [1 if complete else 0]}
+                {
+                    "HasPrevious": [1 if complete else 0],
+                    "HasNext": [1 if complete else 0],
+                }
             )
 
         def close(self):
@@ -385,10 +410,12 @@ def test_time_weighted_average_probes_only_unresolved_tags(mocker, result_type):
 
     def build_probe(query_parameters, window):
         probes.append((window, query_parameters["tag_names"].copy()))
-        side_probes.append((
-            query_parameters["_twa_previous_tags"].copy(),
-            query_parameters["_twa_next_tags"].copy(),
-        ))
+        side_probes.append(
+            (
+                query_parameters["_twa_previous_tags"].copy(),
+                query_parameters["_twa_next_tags"].copy(),
+            )
+        )
         return "probe"
 
     def build_query(query_parameters, query_type):
@@ -413,8 +440,11 @@ def test_time_weighted_average_probes_only_unresolved_tags(mocker, result_type):
                 return pd.DataFrame({"Value": [1.0]})
             window, requested = probes[-1]
             rows = [
-                {"TagName": tag.upper(), "HasPrevious": int(tag in side_probes[-1][0]),
-                 "HasNext": int(tag == "tag-a" or (tag == "tag-b" and window >= 30))}
+                {
+                    "TagName": tag.upper(),
+                    "HasPrevious": int(tag in side_probes[-1][0]),
+                    "HasNext": int(tag == "tag-a" or (tag == "tag-b" and window >= 30)),
+                }
                 for tag in requested
             ]
             if result_type == "dataframe":
@@ -445,9 +475,9 @@ def test_time_weighted_average_probes_only_unresolved_tags(mocker, result_type):
         ([], ["tag-c"]),
         ([], ["tag-c"]),
     ]
-    assert [(query["_linear_window_length"], query["tag_names"]) for query in final_queries] == [
-        (7, ["tag-a"]), (30, ["tag-b"]), (366, ["tag-c"])
-    ]
+    assert [
+        (query["_linear_window_length"], query["tag_names"]) for query in final_queries
+    ] == [(7, ["tag-a"]), (30, ["tag-b"]), (366, ["tag-c"])]
     assert [
         (query["_linear_previous_window_length"], query["_linear_next_window_length"])
         for query in final_queries
@@ -493,16 +523,38 @@ def test_metadata_twa_keeps_step_tags_and_tracks_linear_boundaries(mocker):
             if self.query == "twa":
                 return pd.DataFrame({"Value": [1.0]})
             if probes[-1][0] == 7:
-                return pd.DataFrame([
-                    {"TagName": "stepped", "HasPrevious": 1, "HasNext": 1,
-                     "HasPreviousEvent": 0, "HasNextEvent": 0, "IsStep": 1},
-                    {"TagName": "linear", "HasPrevious": 1, "HasNext": 0,
-                     "HasPreviousEvent": 1, "HasNextEvent": 0, "IsStep": 0},
-                ])
-            return pd.DataFrame([
-                {"TagName": "linear", "HasPrevious": 0, "HasNext": 1,
-                 "HasPreviousEvent": 0, "HasNextEvent": 1, "IsStep": 0},
-            ])
+                return pd.DataFrame(
+                    [
+                        {
+                            "TagName": "stepped",
+                            "HasPrevious": 1,
+                            "HasNext": 1,
+                            "HasPreviousEvent": 0,
+                            "HasNextEvent": 0,
+                            "IsStep": 1,
+                        },
+                        {
+                            "TagName": "linear",
+                            "HasPrevious": 1,
+                            "HasNext": 0,
+                            "HasPreviousEvent": 1,
+                            "HasNextEvent": 0,
+                            "IsStep": 0,
+                        },
+                    ]
+                )
+            return pd.DataFrame(
+                [
+                    {
+                        "TagName": "linear",
+                        "HasPrevious": 0,
+                        "HasNext": 1,
+                        "HasPreviousEvent": 0,
+                        "HasNextEvent": 1,
+                        "IsStep": 0,
+                    },
+                ]
+            )
 
         def close(self):
             pass
@@ -518,7 +570,11 @@ def test_metadata_twa_keeps_step_tags_and_tracks_linear_boundaries(mocker):
 
     assert probes == [(7, ["stepped", "linear"]), (30, ["linear"])]
     assert [
-        (query["tag_names"], query["_linear_previous_window_length"], query["_linear_next_window_length"])
+        (
+            query["tag_names"],
+            query["_linear_previous_window_length"],
+            query["_linear_next_window_length"],
+        )
         for query in final_queries
     ] == [(["stepped"], 30, 0), (["linear"], 7, 30)]
 
@@ -550,9 +606,7 @@ def test_time_weighted_average_paginates_combined_tags(mocker: MockerFixture):
 
         def fetch_all(self):
             rows = [
-                json.dumps(
-                    {"TagName": tag, "EventTime": "2025-01-01", "Value": 1}
-                )
+                json.dumps({"TagName": tag, "EventTime": "2025-01-01", "Value": 1})
                 for tag in self.tags
             ]
             return {
@@ -574,7 +628,10 @@ def test_time_weighted_average_paginates_combined_tags(mocker: MockerFixture):
     result = time_weighted_average_get(Connection(), parameters)
     assert len(executed_parameters) == 1
     assert executed_parameters[0]["tag_names"] == ["B", "A"]
-    assert all(item.get("limit") is None and item.get("offset") is None for item in executed_parameters)
+    assert all(
+        item.get("limit") is None and item.get("offset") is None
+        for item in executed_parameters
+    )
     assert result["count"] == 1
     assert json.loads(result["data"])["TagName"] == "B"
     assert json.loads(result["sample_row"])["TagName"] == "B"
@@ -599,9 +656,7 @@ def test_time_weighted_average_batches_large_tag_lists(mocker: MockerFixture):
 
         def fetch_all(self):
             rows = [
-                json.dumps(
-                    {"TagName": tag, "EventTime": "2025-01-01", "Value": 1}
-                )
+                json.dumps({"TagName": tag, "EventTime": "2025-01-01", "Value": 1})
                 for tag in self.tags
             ]
             return {
@@ -632,7 +687,7 @@ def test_time_weighted_average_batches_large_tag_lists(mocker: MockerFixture):
     assert [len(batch) for batch in executed_batches] == [100, 100, 5]
     assert [tag for batch in executed_batches for tag in batch] == tag_names
     assert result["count"] == len(tag_names)
-    assert len(json.loads(f"[{result['data']}]") ) == len(tag_names)
+    assert len(json.loads(f"[{result['data']}]")) == len(tag_names)
 
 
 def test_time_weighted_average_fixed_window_and_legacy_mode_do_not_retry(
@@ -681,7 +736,9 @@ def test_time_weighted_average_fixed_window_and_legacy_mode_do_not_retry(
     time_weighted_average_get(Connection(), legacy_metadata)
 
     assert len(query_parameters) == 2
-    assert all(not parameters["adaptive_linear_search"] for parameters in query_parameters)
+    assert all(
+        not parameters["adaptive_linear_search"] for parameters in query_parameters
+    )
 
 
 def test_time_weighted_average_extracts_boundary_status_from_api_result():
@@ -721,9 +778,7 @@ def test_time_weighted_average_omitted_step_retains_legacy_metadata_query(
     parameters.pop("step_was_provided", None)
 
     expected_query = expected_twa_query(parameters)
-    _test_base_succeed(
-        mocker, parameters, expected_query, time_weighted_average_get
-    )
+    _test_base_succeed(mocker, parameters, expected_query, time_weighted_average_get)
     assert parameters["step"] == "metadata"
     assert parameters["step_was_provided"] is False
     assert "boundary_times AS" not in expected_query

@@ -94,12 +94,13 @@ def get(connection: object, parameters_dict: dict) -> pd.DataFrame:
     parameters_dict.setdefault("window_length", 7)
     if not 0 <= parameters_dict["window_length"] <= 366:
         raise ValueError("window_length must be between 0 and 366 days")
-    adaptive_search = step in ("false", "metadata") and not parameters_dict[
-        "window_length_was_provided"
-    ]
-    search_windows = [7, 30, 180, 366] if adaptive_search else [
-        parameters_dict["window_length"]
-    ]
+    adaptive_search = (
+        step in ("false", "metadata")
+        and not parameters_dict["window_length_was_provided"]
+    )
+    search_windows = (
+        [7, 30, 180, 366] if adaptive_search else [parameters_dict["window_length"]]
+    )
 
     try:
         try:

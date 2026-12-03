@@ -1445,9 +1445,7 @@ def _interpolation_query(parameters_dict: dict) -> str:
     step = interpolate_parameters["step"]
     if isinstance(step, str) and step.lower() == "null":
         step = None
-    window_length_was_provided = interpolate_parameters[
-        "window_length_was_provided"
-    ]
+    window_length_was_provided = interpolate_parameters["window_length_was_provided"]
     adaptive_search = step in ("false", "metadata") and not window_length_was_provided
     linear_window_length = parameters_dict.get(
         "_linear_window_length",
@@ -1484,9 +1482,7 @@ def _interpolation_query(parameters_dict: dict) -> str:
             window_length=linear_window_length,
             step=step,
             metadata_source=interpolate_parameters["metadata_source"],
-            metadata_tagname_column=interpolate_parameters[
-                "metadata_tagname_column"
-            ],
+            metadata_tagname_column=interpolate_parameters["metadata_tagname_column"],
             adaptive_search=adaptive_search,
         )
     else:
@@ -2006,8 +2002,12 @@ def _build_compact_linear_twa_query(parameters_dict: dict) -> str:
         "_linear_window_length",
         parameters_dict.get("linear_window_length", parameters_dict["window_length"]),
     )
-    previous_window_length = parameters_dict.get("_linear_previous_window_length", window_length)
-    next_window_length = parameters_dict.get("_linear_next_window_length", window_length)
+    previous_window_length = parameters_dict.get(
+        "_linear_previous_window_length", window_length
+    )
+    next_window_length = parameters_dict.get(
+        "_linear_next_window_length", window_length
+    )
 
     if parameters_dict.get("source"):
         source_table = f"`{parameters_dict['source'].lower()}`"
@@ -2027,7 +2027,9 @@ def _build_compact_linear_twa_query(parameters_dict: dict) -> str:
     step = parameters_dict["step"]
     case_insensitive = parameters_dict.get("case_insensitivity_tag_search", False)
     selected_tag = tag_name.upper() if case_insensitive else tag_name
-    source_tag = f"UPPER(s.`{tagname_column}`)" if case_insensitive else f"s.`{tagname_column}`"
+    source_tag = (
+        f"UPPER(s.`{tagname_column}`)" if case_insensitive else f"s.`{tagname_column}`"
+    )
     tag_filter = (
         f"UPPER(s.`{tagname_column}`) = UPPER('{tag_name}')"
         if case_insensitive
@@ -2035,9 +2037,9 @@ def _build_compact_linear_twa_query(parameters_dict: dict) -> str:
     )
     tag_expression = f"'{selected_tag}'"
     if len(tag_names) > 1:
-        selected_tags = list(dict.fromkeys(
-            tag.upper() if case_insensitive else tag for tag in tag_names
-        ))
+        selected_tags = list(
+            dict.fromkeys(tag.upper() if case_insensitive else tag for tag in tag_names)
+        )
         quoted_tags = "', '".join(selected_tags)
         tag_filter = f"{source_tag} IN ('{quoted_tags}')"
         tag_expression = f"explode(array('{quoted_tags}'))"
@@ -2054,7 +2056,9 @@ def _build_compact_linear_twa_query(parameters_dict: dict) -> str:
                 f"{parameters_dict['asset'].lower()}_{parameters_dict['data_security_level'].lower()}_metadata`"
             )
         )
-        metadata_tagname_column = parameters_dict.get("metadata_tagname_column", "TagName")
+        metadata_tagname_column = parameters_dict.get(
+            "metadata_tagname_column", "TagName"
+        )
         metadata_filter = (
             f"UPPER(m.`{metadata_tagname_column}`) = UPPER('{tag_name}')"
             if case_insensitive
@@ -2063,7 +2067,8 @@ def _build_compact_linear_twa_query(parameters_dict: dict) -> str:
         if len(tag_names) > 1:
             metadata_tag = (
                 f"UPPER(m.`{metadata_tagname_column}`)"
-                if case_insensitive else f"m.`{metadata_tagname_column}`"
+                if case_insensitive
+                else f"m.`{metadata_tagname_column}`"
             )
             metadata_cte = (
                 f"metadata_modes AS (SELECT {metadata_tag} AS `{tagname_column}`, "
@@ -2106,9 +2111,7 @@ def _build_compact_linear_twa_query(parameters_dict: dict) -> str:
     )
 
     if parameters_dict.get("to_json", False):
-        compact_query += (
-            "SELECT to_json(struct(*), map('timestampFormat', 'yyyy-MM-dd\\'T\\'HH:mm:ss.SSSSSSSSSXXX')) AS Value FROM project"
-        )
+        compact_query += "SELECT to_json(struct(*), map('timestampFormat', 'yyyy-MM-dd\\'T\\'HH:mm:ss.SSSSSSSSSXXX')) AS Value FROM project"
     else:
         compact_query += "SELECT * FROM project"
     compact_query += f" ORDER BY `{tagname_column}`, `{timestamp_column}`"
@@ -2154,11 +2157,11 @@ def _time_weighted_average_query(parameters_dict: dict) -> str:
         "{% else %}"
         "WHERE `{{ tagname_column }}` IN ('{{ tag_names | join('\\', \\'') }}') "
         "{% endif %}"
-        "AND `{{ timestamp_column }}` >= timestampadd(day, -{{ linear_window_length }}, to_timestamp(\"{{ start_date }}\")) AND `{{ timestamp_column }}` <= timestampadd(day, {{ linear_window_length }}, to_timestamp(\"{{ end_date }}\")) "
+        'AND `{{ timestamp_column }}` >= timestampadd(day, -{{ linear_window_length }}, to_timestamp("{{ start_date }}")) AND `{{ timestamp_column }}` <= timestampadd(day, {{ linear_window_length }}, to_timestamp("{{ end_date }}")) '
         "{% if include_status is defined and include_status == true and include_bad_data is defined and include_bad_data == false %} AND `{{ status_column }}` <> 'Bad' {% endif %}), "
         'boundary_times AS (SELECT `{{ tagname_column }}`, max(CASE WHEN _TwaSourceTime < to_timestamp("{{ start_date }}") THEN _TwaSourceTime END) AS PreviousEventTime, min(CASE WHEN _TwaSourceTime > to_timestamp("{{ end_date }}") THEN _TwaSourceTime END) AS NextEventTime '
         "{% if adaptive_linear_search %}, max(CASE WHEN _TwaSourceTime <= to_timestamp(\"{{ start_date }}\") AND `{{ status_column }}` <> 'Bad' AND `{{ value_column }}` IS NOT NULL THEN 1 ELSE 0 END) AS HasPrevious, max(CASE WHEN _TwaSourceTime >= to_timestamp(\"{{ end_date }}\") AND `{{ status_column }}` <> 'Bad' AND `{{ value_column }}` IS NOT NULL THEN 1 ELSE 0 END) AS HasNext {% endif %} "
-        'FROM source_events GROUP BY `{{ tagname_column }}`), '
+        "FROM source_events GROUP BY `{{ tagname_column }}`), "
         'raw_events AS (SELECT DISTINCT events.`{{ tagname_column }}`, events.`{{ timestamp_column }}`, events.`{{ status_column }}`, events.`{{ value_column }}` FROM source_events events LEFT JOIN boundary_times bounds ON events.`{{ tagname_column }}` = bounds.`{{ tagname_column }}` WHERE (events._TwaSourceTime >= timestampadd(day, -{{ linear_window_length }}, to_timestamp("{{ start_date }}")) AND events._TwaSourceTime <= timestampadd(day, {{ linear_window_length }}, to_timestamp("{{ end_date }}"))) OR events._TwaSourceTime = bounds.PreviousEventTime OR events._TwaSourceTime = bounds.NextEventTime) '
         "{% elif step == 'metadata' and step_was_provided %}"
         "WITH metadata_modes AS (SELECT requested.`{{ tagname_column }}`, IFNULL(m.Step, false) AS Step FROM (SELECT explode(array('"
@@ -2171,17 +2174,17 @@ def _time_weighted_average_query(parameters_dict: dict) -> str:
         "{% endif %}"
         'source_events AS (SELECT DISTINCT `{{ tagname_column }}`, `{{ timestamp_column }}` AS _TwaSourceTime, from_utc_timestamp(date_trunc("millisecond",`{{ timestamp_column }}`), "{{ time_zone }}") AS `{{ timestamp_column }}`, {% if include_status is defined and include_status == true %} `{{ status_column }}`, {% else %} \'Good\' AS `Status`, {% endif %} CAST(`{{ value_column }}` AS DOUBLE) AS `{{ value_column }}` FROM {% if source is defined and source is not none %}`{{ source|lower }}`{% else %}`{{ business_unit|lower }}`.`sensors`.`{{ asset|lower }}_{{ data_security_level|lower }}_events_{{ data_type|lower }}`{% endif %} '
         "{% if case_insensitivity_tag_search is defined and case_insensitivity_tag_search == true %}WHERE UPPER(`{{ tagname_column }}`) IN ('{{ tag_names | join(\"', '\") | upper }}') AND UPPER(`{{ tagname_column }}`) IN (SELECT UPPER(`{{ tagname_column }}`) FROM metadata_modes WHERE Step = false) {% else %}WHERE `{{ tagname_column }}` IN ('{{ tag_names | join(\"', '\") }}') AND `{{ tagname_column }}` IN (SELECT `{{ tagname_column }}` FROM metadata_modes WHERE Step = false) {% endif %}"
-        "AND `{{ timestamp_column }}` >= timestampadd(day, -{{ linear_window_length }}, to_timestamp(\"{{ start_date }}\")) AND `{{ timestamp_column }}` <= timestampadd(day, {{ linear_window_length }}, to_timestamp(\"{{ end_date }}\")) "
+        'AND `{{ timestamp_column }}` >= timestampadd(day, -{{ linear_window_length }}, to_timestamp("{{ start_date }}")) AND `{{ timestamp_column }}` <= timestampadd(day, {{ linear_window_length }}, to_timestamp("{{ end_date }}")) '
         "{% if include_status is defined and include_status == true and include_bad_data is defined and include_bad_data == false %} AND `{{ status_column }}` <> 'Bad' {% endif %}), "
         'boundary_times AS (SELECT `{{ tagname_column }}`, max(CASE WHEN _TwaSourceTime < to_timestamp("{{ start_date }}") THEN _TwaSourceTime END) AS PreviousEventTime, min(CASE WHEN _TwaSourceTime > to_timestamp("{{ end_date }}") THEN _TwaSourceTime END) AS NextEventTime '
         "{% if adaptive_linear_search %}, max(CASE WHEN _TwaSourceTime <= to_timestamp(\"{{ start_date }}\") AND `{{ status_column }}` <> 'Bad' AND `{{ value_column }}` IS NOT NULL THEN 1 ELSE 0 END) AS HasPrevious, max(CASE WHEN _TwaSourceTime >= to_timestamp(\"{{ end_date }}\") AND `{{ status_column }}` <> 'Bad' AND `{{ value_column }}` IS NOT NULL THEN 1 ELSE 0 END) AS HasNext {% endif %} "
-        'FROM source_events GROUP BY `{{ tagname_column }}`), '
+        "FROM source_events GROUP BY `{{ tagname_column }}`), "
         'linear_raw_events AS (SELECT DISTINCT events.`{{ tagname_column }}`, events.`{{ timestamp_column }}`, events.`{{ status_column }}`, events.`{{ value_column }}` FROM source_events events LEFT JOIN boundary_times bounds ON events.`{{ tagname_column }}` = bounds.`{{ tagname_column }}` WHERE (events._TwaSourceTime >= timestampadd(day, -{{ linear_window_length }}, to_timestamp("{{ start_date }}")) AND events._TwaSourceTime <= timestampadd(day, {{ linear_window_length }}, to_timestamp("{{ end_date }}"))) OR events._TwaSourceTime = bounds.PreviousEventTime OR events._TwaSourceTime = bounds.NextEventTime), '
         'step_raw_events AS (SELECT DISTINCT `{{ tagname_column }}`, from_utc_timestamp(date_trunc("millisecond",`{{ timestamp_column }}`), "{{ time_zone }}") AS `{{ timestamp_column }}`, {% if include_status is defined and include_status == true %} `{{ status_column }}`, {% else %} \'Good\' AS `Status`, {% endif %} CAST(`{{ value_column }}` AS DOUBLE) AS `{{ value_column }}` FROM {% if source is defined and source is not none %}`{{ source|lower }}`{% else %}`{{ business_unit|lower }}`.`sensors`.`{{ asset|lower }}_{{ data_security_level|lower }}_events_{{ data_type|lower }}`{% endif %} '
         "{% if case_insensitivity_tag_search is defined and case_insensitivity_tag_search == true %}"
-        "WHERE `{{ timestamp_column }}` >= timestampadd(day, -{{ window_length }}, to_timestamp(\"{{ start_date }}\")) AND `{{ timestamp_column }}` <= timestampadd(day, {{ window_length }}, to_timestamp(\"{{ end_date }}\")) AND UPPER(`{{ tagname_column }}`) IN ('{{ tag_names | join(\"', '\") | upper }}') AND UPPER(`{{ tagname_column }}`) IN (SELECT UPPER(`{{ tagname_column }}`) FROM metadata_modes WHERE Step = true) "
+        'WHERE `{{ timestamp_column }}` >= timestampadd(day, -{{ window_length }}, to_timestamp("{{ start_date }}")) AND `{{ timestamp_column }}` <= timestampadd(day, {{ window_length }}, to_timestamp("{{ end_date }}")) AND UPPER(`{{ tagname_column }}`) IN (\'{{ tag_names | join("\', \'") | upper }}\') AND UPPER(`{{ tagname_column }}`) IN (SELECT UPPER(`{{ tagname_column }}`) FROM metadata_modes WHERE Step = true) '
         "{% else %}"
-        "WHERE `{{ timestamp_column }}` >= timestampadd(day, -{{ window_length }}, to_timestamp(\"{{ start_date }}\")) AND `{{ timestamp_column }}` <= timestampadd(day, {{ window_length }}, to_timestamp(\"{{ end_date }}\")) AND `{{ tagname_column }}` IN ('{{ tag_names | join(\"', '\") }}') AND `{{ tagname_column }}` IN (SELECT `{{ tagname_column }}` FROM metadata_modes WHERE Step = true) "
+        'WHERE `{{ timestamp_column }}` >= timestampadd(day, -{{ window_length }}, to_timestamp("{{ start_date }}")) AND `{{ timestamp_column }}` <= timestampadd(day, {{ window_length }}, to_timestamp("{{ end_date }}")) AND `{{ tagname_column }}` IN (\'{{ tag_names | join("\', \'") }}\') AND `{{ tagname_column }}` IN (SELECT `{{ tagname_column }}` FROM metadata_modes WHERE Step = true) '
         "{% endif %}"
         "{% if include_status is defined and include_status == true and include_bad_data is defined and include_bad_data == false %} AND `{{ status_column }}` <> 'Bad' {% endif %}), "
         "raw_events AS (SELECT * FROM linear_raw_events UNION ALL SELECT * FROM step_raw_events) "
@@ -2200,7 +2203,7 @@ def _time_weighted_average_query(parameters_dict: dict) -> str:
         "{% if include_status is defined and include_status == true and include_bad_data is defined and include_bad_data == false %} AND `{{ status_column }}` <> 'Bad' {% endif %}) "
         "{% endif %}"
         "{% if adaptive_linear_search %}"
-        ',boundary_status AS (SELECT `{{ tagname_column }}`, CASE WHEN HasPrevious = 1 AND HasNext = 1 THEN 0 ELSE 1 END AS BoundarySearchIncomplete FROM boundary_times) '
+        ",boundary_status AS (SELECT `{{ tagname_column }}`, CASE WHEN HasPrevious = 1 AND HasNext = 1 THEN 0 ELSE 1 END AS BoundarySearchIncomplete FROM boundary_times) "
         "{% endif %}"
         "{% if case_insensitivity_tag_search is defined and case_insensitivity_tag_search == true %}"
         "{% if adaptive_linear_search %}"
@@ -2319,16 +2322,16 @@ def _time_weighted_average_query(parameters_dict: dict) -> str:
         "linear_window_length": (
             parameters_dict.get(
                 "_linear_window_length",
-                parameters_dict["window_length"]
-                if parameters_dict.get(
-                    "window_length_was_provided", "window_length" in parameters_dict
-                )
-                else 7,
+                (
+                    parameters_dict["window_length"]
+                    if parameters_dict.get(
+                        "window_length_was_provided", "window_length" in parameters_dict
+                    )
+                    else 7
+                ),
             )
         ),
-        "adaptive_linear_search": parameters_dict.get(
-            "adaptive_linear_search", False
-        )
+        "adaptive_linear_search": parameters_dict.get("adaptive_linear_search", False)
         and (
             parameters_dict["step"] == "false"
             or (

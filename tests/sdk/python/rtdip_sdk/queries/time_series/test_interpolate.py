@@ -92,11 +92,12 @@ def test_interpolate_step_modes_query():
         {**parameters, "step": "false", "case_insensitivity_tag_search": True}
     )
     assert "UPPER(`TagName`) IN ('MOCKED-TAGNAME')" in case_insensitive_query
-    assert "source_events AS (SELECT DISTINCT UPPER(`TagName`) AS `TagName`" in case_insensitive_query
-
-    api_query = _interpolation_query(
-        {**parameters, "step": "false", "to_json": True}
+    assert (
+        "source_events AS (SELECT DISTINCT UPPER(`TagName`) AS `TagName`"
+        in case_insensitive_query
     )
+
+    api_query = _interpolation_query({**parameters, "step": "false", "to_json": True})
     assert "named_struct('data', struct(*)" in api_query
     assert "_InterpolateBoundarySearchIncomplete" in api_query
 
@@ -110,9 +111,7 @@ def test_interpolate_window_length_validation():
         assert f")), {window_length}) AND date_add(" in query
 
     with pytest.raises(ValueError, match="between 0 and 366"):
-        _interpolation_query(
-            {**parameters, "step": "false", "window_length": 367}
-        )
+        _interpolation_query({**parameters, "step": "false", "window_length": 367})
 
 
 @pytest.mark.parametrize(
@@ -250,9 +249,7 @@ def test_extract_boundary_search_status_from_dataframe_and_string_result():
 def test_interpolate_null_step_uses_legacy_query(mocker: MockerFixture):
     parameters = MOCKED_INTERPOLATE_PARAMETER_DICT.copy()
     parameters["step"] = "null"
-    _test_base_succeed(
-        mocker, parameters, INTERPOLATE_MOCKED_QUERY, interpolate_get
-    )
+    _test_base_succeed(mocker, parameters, INTERPOLATE_MOCKED_QUERY, interpolate_get)
     assert parameters["step"] is None
 
 

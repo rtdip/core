@@ -38,7 +38,9 @@ def _build_twa_boundary_probe(parameters_dict, window_length):
             f"_events_{parameters_dict['data_type'].lower()}`"
         )
 
-    quoted_tags = "', '".join(tag.upper() if case_insensitive else tag for tag in tag_names)
+    quoted_tags = "', '".join(
+        tag.upper() if case_insensitive else tag for tag in tag_names
+    )
     if case_insensitive:
         tag_filter = f"UPPER(`{tagname_column}`) IN ('{quoted_tags}')"
     else:
@@ -53,7 +55,9 @@ def _build_twa_boundary_probe(parameters_dict, window_length):
         quoted_side_tags = "', '".join(
             tag.upper() if case_insensitive else tag for tag in side_tags
         )
-        column = f"UPPER(`{tagname_column}`)" if case_insensitive else f"`{tagname_column}`"
+        column = (
+            f"UPPER(`{tagname_column}`)" if case_insensitive else f"`{tagname_column}`"
+        )
         return f" AND {column} IN ('{quoted_side_tags}')"
 
     include_status = parameters_dict.get("status_column", "Status") is not None
@@ -65,7 +69,9 @@ def _build_twa_boundary_probe(parameters_dict, window_length):
     )
 
     step = parameters_dict["step"]
-    requested_source = f"(SELECT explode(array('{quoted_tags}')) AS `{tagname_column}`) requested"
+    requested_source = (
+        f"(SELECT explode(array('{quoted_tags}')) AS `{tagname_column}`) requested"
+    )
     step_column = "false"
     if step == "metadata":
         metadata_source = parameters_dict.get("metadata_source")
@@ -76,7 +82,9 @@ def _build_twa_boundary_probe(parameters_dict, window_length):
                 f"`{parameters_dict['business_unit'].lower()}`.`sensors`.`"
                 f"{parameters_dict['asset'].lower()}_{parameters_dict['data_security_level'].lower()}_metadata`"
             )
-        metadata_tagname_column = parameters_dict.get("metadata_tagname_column", "TagName")
+        metadata_tagname_column = parameters_dict.get(
+            "metadata_tagname_column", "TagName"
+        )
         metadata_join = (
             f"UPPER(m.`{metadata_tagname_column}`) = UPPER(requested.`{tagname_column}`)"
             if case_insensitive
@@ -116,7 +124,11 @@ def _build_twa_boundary_probe(parameters_dict, window_length):
 
 def _read_probe_status(result):
     if isinstance(result, pd.DataFrame):
-        if result.empty or "HasPrevious" not in result.columns or "HasNext" not in result.columns:
+        if (
+            result.empty
+            or "HasPrevious" not in result.columns
+            or "HasNext" not in result.columns
+        ):
             return True
         return not (
             pd.to_numeric(result["HasPrevious"], errors="coerce").fillna(0).gt(0).all()
@@ -164,7 +176,8 @@ def _unresolved_probe_tags(result, tag_names, tagname_column, case_insensitive):
         if row["HasPrevious"] == 1 and row["HasNext"] == 1
     }
     return [
-        tag for tag in tag_names
+        tag
+        for tag in tag_names
         if (tag.upper() if case_insensitive else tag) not in complete
     ]
 
@@ -261,9 +274,11 @@ def get(connection: object, parameters_dict: dict) -> pd.DataFrame:
         parameters_dict["step"] == "false"
         or (parameters_dict["step"] == "metadata" and step_was_provided)
     ) and not parameters_dict["window_length_was_provided"]
-    search_windows = [7, 30, 180, 366] if adaptive_linear_search else [
-        parameters_dict["window_length"]
-    ]
+    search_windows = (
+        [7, 30, 180, 366]
+        if adaptive_linear_search
+        else [parameters_dict["window_length"]]
+    )
 
     try:
         try:
@@ -283,10 +298,14 @@ def get(connection: object, parameters_dict: dict) -> pd.DataFrame:
                     probe_parameters = {**parameters_dict, "tag_names": unresolved_tags}
                     if side_specific:
                         probe_parameters["_twa_previous_tags"] = [
-                            tag for tag in unresolved_tags if boundary_windows[tag][0] is None
+                            tag
+                            for tag in unresolved_tags
+                            if boundary_windows[tag][0] is None
                         ]
                         probe_parameters["_twa_next_tags"] = [
-                            tag for tag in unresolved_tags if boundary_windows[tag][1] is None
+                            tag
+                            for tag in unresolved_tags
+                            if boundary_windows[tag][1] is None
                         ]
                     probe = _build_twa_boundary_probe(probe_parameters, window_length)
                     cursor = connection.cursor()
@@ -296,14 +315,18 @@ def get(connection: object, parameters_dict: dict) -> pd.DataFrame:
                     finally:
                         cursor.close()
 
-                    case_insensitive = parameters_dict.get("case_insensitivity_tag_search", False)
+                    case_insensitive = parameters_dict.get(
+                        "case_insensitivity_tag_search", False
+                    )
                     flags = _probe_boundary_flags(
-                        probe_result, parameters_dict.get("tagname_column", "TagName"),
+                        probe_result,
+                        parameters_dict.get("tagname_column", "TagName"),
                         case_insensitive,
                     )
                     for tag in unresolved_tags:
                         previous, following, is_step = flags.get(
-                            tag.upper() if case_insensitive else tag, (False, False, False)
+                            tag.upper() if case_insensitive else tag,
+                            (False, False, False),
                         )
                         if parameters_dict["step"] == "metadata":
                             step_modes[tag] = is_step
@@ -313,11 +336,13 @@ def get(connection: object, parameters_dict: dict) -> pd.DataFrame:
                             boundary_windows[tag][1] = window_length
                     if side_specific and flags:
                         remaining_tags = [
-                            tag for tag in unresolved_tags
+                            tag
+                            for tag in unresolved_tags
                             if not flags.get(
                                 tag.upper() if case_insensitive else tag,
                                 (False, False, False),
-                            )[2] and None in boundary_windows[tag]
+                            )[2]
+                            and None in boundary_windows[tag]
                         ]
                     else:
                         remaining_tags = _unresolved_probe_tags(
@@ -340,33 +365,52 @@ def get(connection: object, parameters_dict: dict) -> pd.DataFrame:
             if split_tags:
                 dataframes = []
                 dict_results = []
-                if adaptive_linear_search and parameters_dict["step"] in ("false", "metadata"):
+                if adaptive_linear_search and parameters_dict["step"] in (
+                    "false",
+                    "metadata",
+                ):
                     groups = {}
                     for tag in tag_names:
                         previous, following = boundary_windows[tag]
                         windows = (
                             previous if previous is not None else selected_window,
-                            0 if step_modes.get(tag, False) else (
-                                following if following is not None else selected_window
+                            (
+                                0
+                                if step_modes.get(tag, False)
+                                else (
+                                    following
+                                    if following is not None
+                                    else selected_window
+                                )
                             ),
                         )
                         groups.setdefault(windows, []).append(tag)
-                    query_groups = [(previous, following, group_tags)
-                                    for (previous, following), group_tags in groups.items()]
+                    query_groups = [
+                        (previous, following, group_tags)
+                        for (previous, following), group_tags in groups.items()
+                    ]
                 else:
                     query_groups = [(selected_window, selected_window, tag_names)]
                 for previous_window, next_window, group_tags in query_groups:
                     for batch_start in range(0, len(group_tags), _TWA_TAG_BATCH_SIZE):
-                        tag_batch = group_tags[batch_start : batch_start + _TWA_TAG_BATCH_SIZE]
+                        tag_batch = group_tags[
+                            batch_start : batch_start + _TWA_TAG_BATCH_SIZE
+                        ]
                         query_parameters = parameters_dict.copy()
                         query_parameters["tag_names"] = tag_batch
                         query_parameters["adaptive_linear_search"] = False
-                        query_parameters["_linear_window_length"] = max(previous_window, next_window)
-                        query_parameters["_linear_previous_window_length"] = previous_window
+                        query_parameters["_linear_window_length"] = max(
+                            previous_window, next_window
+                        )
+                        query_parameters["_linear_previous_window_length"] = (
+                            previous_window
+                        )
                         query_parameters["_linear_next_window_length"] = next_window
                         query_parameters["limit"] = None
                         query_parameters["offset"] = None
-                        query = _query_builder(query_parameters, "time_weighted_average")
+                        query = _query_builder(
+                            query_parameters, "time_weighted_average"
+                        )
                         cursor = connection.cursor()
                         try:
                             cursor.execute(query)
@@ -382,16 +426,20 @@ def get(connection: object, parameters_dict: dict) -> pd.DataFrame:
                 if dataframes:
                     df = pd.concat(dataframes, ignore_index=True)
                     sort_columns = [
-                        column for column in (
+                        column
+                        for column in (
                             parameters_dict.get("tagname_column", "TagName"),
                             parameters_dict.get("timestamp_column", "EventTime"),
-                        ) if column in df.columns
+                        )
+                        if column in df.columns
                     ]
                     if sort_columns:
                         df = df.sort_values(sort_columns, kind="stable")
                     offset = parameters_dict.get("offset") or 0
                     limit = parameters_dict.get("limit")
-                    df = df.iloc[offset : offset + limit if limit is not None else None].reset_index(drop=True)
+                    df = df.iloc[
+                        offset : offset + limit if limit is not None else None
+                    ].reset_index(drop=True)
                 elif dict_results:
                     combined_data = []
                     for result in dict_results:
@@ -400,17 +448,30 @@ def get(connection: object, parameters_dict: dict) -> pd.DataFrame:
                         rows = json.loads(f"[{result['data']}]")
                         combined_data.extend(rows)
                     tagname_column = parameters_dict.get("tagname_column", "TagName")
-                    timestamp_column = parameters_dict.get("timestamp_column", "EventTime")
-                    combined_data.sort(key=lambda row: (row.get(tagname_column) or "", row.get(timestamp_column) or ""))
+                    timestamp_column = parameters_dict.get(
+                        "timestamp_column", "EventTime"
+                    )
+                    combined_data.sort(
+                        key=lambda row: (
+                            row.get(tagname_column) or "",
+                            row.get(timestamp_column) or "",
+                        )
+                    )
                     offset = parameters_dict.get("offset") or 0
                     limit = parameters_dict.get("limit")
-                    combined_data = combined_data[offset : offset + limit if limit is not None else None]
+                    combined_data = combined_data[
+                        offset : offset + limit if limit is not None else None
+                    ]
                     df = {
                         "data": ",".join(
                             json.dumps(row, separators=(",", ":"))
                             for row in combined_data
                         ),
-                        "sample_row": json.dumps(combined_data[0], separators=(",", ":")) if combined_data else None,
+                        "sample_row": (
+                            json.dumps(combined_data[0], separators=(",", ":"))
+                            if combined_data
+                            else None
+                        ),
                         "count": len(combined_data),
                     }
             else:

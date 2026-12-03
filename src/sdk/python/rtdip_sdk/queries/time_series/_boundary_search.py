@@ -55,7 +55,12 @@ def _decode_envelope(value, marker_column):
     if not isinstance(row, dict) or marker_column not in row:
         return value, False, False
 
-    incomplete = bool(pd.to_numeric(pd.Series([row.pop(marker_column)]), errors="coerce").fillna(0).gt(0).iloc[0])
+    incomplete = bool(
+        pd.to_numeric(pd.Series([row.pop(marker_column)]), errors="coerce")
+        .fillna(0)
+        .gt(0)
+        .iloc[0]
+    )
     row = row.pop("data", row)
     cleaned = json.dumps(row, separators=(",", ":")) if was_string else row
     return cleaned, True, incomplete
