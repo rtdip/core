@@ -140,3 +140,5 @@ config.share
 
 # JetBrains
 .idea/
+
+scripts/
