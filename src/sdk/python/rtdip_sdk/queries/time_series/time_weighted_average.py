@@ -19,7 +19,9 @@ from ._time_series_query_builder import _query_builder
 _TWA_TAG_BATCH_SIZE = 100
 
 
-def _build_twa_boundary_probe(parameters_dict, window_length):
+def _build_twa_boundary_probe(
+    parameters_dict, window_length, interpolation_calendar_days=False
+):
     start_date = parameters_dict["start_date"]
     end_date = parameters_dict["end_date"]
     tagname_column = parameters_dict.get("tagname_column", "TagName")
@@ -105,16 +107,33 @@ def _build_twa_boundary_probe(parameters_dict, window_length):
             f"MAX(CASE WHEN s.`{timestamp_column}` >= to_timestamp('{end_date}') AND {good_status} AND s.`{value_column}` IS NOT NULL THEN 1 ELSE 0 END) AS HasNextEvent, "
             f"MAX(CASE WHEN {step_column} THEN 1 ELSE 0 END) AS IsStep, "
         )
+        if interpolation_calendar_days:
+            actual_boundary_flags += (
+                f"MAX(CASE WHEN NOT {step_column} THEN 1 ELSE 0 END) AS HasLinear, "
+            )
+    elif interpolation_calendar_days:
+        actual_boundary_flags = "1 AS HasLinear, "
+    if interpolation_calendar_days:
+        previous_start = f"to_timestamp(date_sub(to_date(to_timestamp('{start_date}')), {window_length}))"
+        next_end = f"to_timestamp(date_add(to_date(to_timestamp('{end_date}')), {window_length + 1}))"
+        next_comparison = f"< {next_end}"
+    else:
+        previous_start = (
+            f"timestampadd(day, -{window_length}, to_timestamp('{start_date}'))"
+        )
+        next_comparison = (
+            f"<= timestampadd(day, {window_length}, to_timestamp('{end_date}'))"
+        )
     probe_query = (
         f"SELECT requested.`{tagname_column}` AS `{tagname_column}`, "
         f"{actual_boundary_flags}"
         f"MAX(CASE WHEN {step_column} OR (s.`{timestamp_column}` <= to_timestamp('{start_date}') AND {good_status} AND s.`{value_column}` IS NOT NULL) THEN 1 ELSE 0 END) AS HasPrevious, "
         f"MAX(CASE WHEN {step_column} OR (s.`{timestamp_column}` >= to_timestamp('{end_date}') AND {good_status} AND s.`{value_column}` IS NOT NULL) THEN 1 ELSE 0 END) AS HasNext "
         f"FROM {requested_source} LEFT JOIN (SELECT * FROM {source_table} WHERE {tag_filter} "
-        f"AND ((`{timestamp_column}` >= timestampadd(day, -{window_length}, to_timestamp('{start_date}')) "
+        f"AND ((`{timestamp_column}` >= {previous_start} "
         f"AND `{timestamp_column}` <= to_timestamp('{start_date}'){side_filter('_twa_previous_tags')}) "
         f"OR (`{timestamp_column}` >= to_timestamp('{end_date}') "
-        f"AND `{timestamp_column}` <= timestampadd(day, {window_length}, to_timestamp('{end_date}')){side_filter('_twa_next_tags')})){bad_filter}) s "
+        f"AND `{timestamp_column}` {next_comparison}{side_filter('_twa_next_tags')})){bad_filter}) s "
         f"ON {event_join} GROUP BY requested.`{tagname_column}`"
     )
     if parameters_dict.get("to_json", False):
@@ -182,7 +201,9 @@ def _unresolved_probe_tags(result, tag_names, tagname_column, case_insensitive):
     ]
 
 
-def _probe_boundary_flags(result, tagname_column, case_insensitive):
+def _probe_boundary_flags(
+    result, tagname_column, case_insensitive, include_linear=False
+):
     if isinstance(result, pd.DataFrame):
         rows = result.to_dict("records")
     elif isinstance(result, dict) and result.get("data"):
@@ -194,15 +215,19 @@ def _probe_boundary_flags(result, tagname_column, case_insensitive):
         return {}
     return {
         str(row[tagname_column]).upper() if case_insensitive else row[tagname_column]: (
-            row.get("HasPreviousEvent", row["HasPrevious"]) == 1,
-            row.get("HasNextEvent", row["HasNext"]) == 1,
-            row.get("IsStep", 0) == 1,
+            (
+                row.get("HasPreviousEvent", row["HasPrevious"]) == 1,
+                row.get("HasNextEvent", row["HasNext"]) == 1,
+                row.get("IsStep", 0) == 1,
+            )
+            + ((row["HasLinear"] == 1,) if include_linear else ())
         )
         for row in rows
         if isinstance(row, dict)
         and tagname_column in row
         and "HasPrevious" in row
         and "HasNext" in row
+        and (not include_linear or "HasLinear" in row)
     }
 
 

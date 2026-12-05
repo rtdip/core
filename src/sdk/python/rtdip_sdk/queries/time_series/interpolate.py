@@ -13,9 +13,84 @@
 # limitations under the License.
 
 import logging
+import json
 import pandas as pd
 from ._boundary_search import extract_boundary_search_status
-from ._time_series_query_builder import _query_builder
+from ._time_series_query_builder import _parse_dates, _query_builder
+from .time_weighted_average import _build_twa_boundary_probe, _probe_boundary_flags
+
+
+def _execute(connection, query):
+    cursor = connection.cursor()
+    try:
+        cursor.execute(query)
+        return cursor.fetch_all()
+    finally:
+        cursor.close()
+
+
+def _adaptive_windows(connection, parameters, search_windows):
+    tags = list(dict.fromkeys(parameters["tag_names"]))
+    remaining = tags
+    windows = {}
+    case_insensitive = parameters.get("case_insensitivity_tag_search", False)
+    tag_column = parameters.get("tagname_column", "TagName")
+    parsed_parameters = _parse_dates(parameters.copy())
+    for window in search_windows:
+        probe_parameters = {**parsed_parameters, "tag_names": remaining}
+        probe = _build_twa_boundary_probe(
+            probe_parameters, window, interpolation_calendar_days=True
+        )
+        flags = _probe_boundary_flags(
+            _execute(connection, probe), tag_column, case_insensitive, True
+        )
+        unresolved = []
+        for tag in remaining:
+            key = tag.upper() if case_insensitive else tag
+            if key not in flags:
+                raise ValueError(
+                    f"Missing interpolation boundary probe result for {tag}"
+                )
+            previous, following, _, has_linear = flags[key]
+            if not has_linear or (previous and following):
+                windows[tag] = window
+            else:
+                unresolved.append(tag)
+        remaining = unresolved
+        if not remaining:
+            break
+    for tag in remaining:
+        windows[tag] = search_windows[-1]
+    return windows
+
+
+def _combine_results(results, tag_column):
+    if all(isinstance(result, pd.DataFrame) for result in results):
+        frame = pd.concat(results, ignore_index=True)
+        if frame.empty:
+            return frame
+        if tag_column in frame.columns:
+            return frame.sort_values(tag_column, kind="stable").reset_index(drop=True)
+        if "Value" in frame.columns:
+            rows = [
+                json.loads(value) if isinstance(value, str) else value
+                for value in frame["Value"]
+            ]
+            order = sorted(range(len(rows)), key=lambda index: rows[index][tag_column])
+            return frame.iloc[order].reset_index(drop=True)
+        raise ValueError(f"Interpolation result is missing {tag_column}")
+    if all(isinstance(result, dict) for result in results):
+        rows = []
+        for result in results:
+            if result.get("data"):
+                rows.extend(json.loads(f"[{result['data']}]"))
+        rows.sort(key=lambda row: row[tag_column])
+        return {
+            "data": ",".join(json.dumps(row, separators=(",", ":")) for row in rows),
+            "sample_row": json.dumps(rows[0], separators=(",", ":")) if rows else None,
+            "count": len(rows),
+        }
+    raise TypeError("Interpolation query groups returned incompatible result types")
 
 
 def get(connection: object, parameters_dict: dict) -> pd.DataFrame:
@@ -104,30 +179,55 @@ def get(connection: object, parameters_dict: dict) -> pd.DataFrame:
 
     try:
         try:
-            df = None
-            for window_length in search_windows:
-                query_parameters = parameters_dict.copy()
-                query_parameters["adaptive_search"] = adaptive_search
-                if adaptive_search:
-                    query_parameters["_linear_window_length"] = window_length
-                query = _query_builder(query_parameters, "interpolate")
-                cursor = connection.cursor()
-                try:
-                    cursor.execute(query)
-                    df = cursor.fetch_all()
-                finally:
-                    cursor.close()
-                df, boundary_search_incomplete = extract_boundary_search_status(
-                    df, "_InterpolateBoundarySearchIncomplete"
+            tag_names = list(dict.fromkeys(parameters_dict["tag_names"]))
+            if adaptive_search and tag_names:
+                windows = _adaptive_windows(connection, parameters_dict, search_windows)
+                split = (
+                    len(tag_names) > 1
+                    and not parameters_dict.get("pivot", False)
+                    and not parameters_dict.get("display_uom", False)
+                    and parameters_dict.get("sort", True)
+                    and parameters_dict.get("limit") is None
+                    and parameters_dict.get("offset") is None
                 )
+                if split:
+                    groups = {}
+                    for tag in tag_names:
+                        groups.setdefault(windows[tag], []).append(tag)
+                    query_groups = [(window, tags) for window, tags in groups.items()]
+                else:
+                    query_groups = [(max(windows.values()), tag_names)]
+            else:
+                query_groups = [(search_windows[0], tag_names)]
 
-                if (
-                    not adaptive_search
-                    or not boundary_search_incomplete
-                    or window_length == search_windows[-1]
-                ):
-                    break
-
+            results = []
+            for window_length, group_tags in query_groups:
+                final_windows = (
+                    [window for window in search_windows if window >= window_length]
+                    if adaptive_search
+                    else [window_length]
+                )
+                for final_window in final_windows:
+                    query_parameters = parameters_dict.copy()
+                    query_parameters["tag_names"] = group_tags
+                    query_parameters["adaptive_search"] = adaptive_search
+                    if adaptive_search:
+                        query_parameters["_linear_window_length"] = final_window
+                    query = _query_builder(query_parameters, "interpolate")
+                    result, incomplete = extract_boundary_search_status(
+                        _execute(connection, query),
+                        "_InterpolateBoundarySearchIncomplete",
+                    )
+                    if not incomplete:
+                        break
+                results.append(result)
+            df = (
+                results[0]
+                if len(results) == 1
+                else _combine_results(
+                    results, parameters_dict.get("tagname_column", "TagName")
+                )
+            )
             connection.close()
             return df
         except Exception as e:

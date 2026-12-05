@@ -633,7 +633,7 @@ class TimeSeriesQueryBuilder:
         end_date: str,
         time_interval_rate: str,
         time_interval_unit: str,
-        step: str,
+        step: Union[str, None] = None,
         source_metadata: str = None,
         include_bad_data: bool = False,
         window_length: int = None,
@@ -679,8 +679,8 @@ class TimeSeriesQueryBuilder:
             end_date (str): End date (Either a date in the format YY-MM-DD or a datetime in the format YYY-MM-DDTHH:MM:SS or specify the timezone offset in the format YYYY-MM-DDTHH:MM:SS+zz:zz)
             time_interval_rate (str): The time interval rate (numeric input)
             time_interval_unit (str): The time interval unit (second, minute, day, hour)
-            step (str): "true" uses legacy step integration; "false" uses corrected linear interpolation. Explicit "metadata" uses corrected interpolation for tags with false, missing, or null Step metadata.
-            source_metadata (optional str): if step is set to "metadata", then this parameter must be populated with the source containing the tagname metadata with a column called "Step"
+            step (optional str): Omit or pass None for legacy metadata behavior. "true" uses legacy step integration; "false" uses corrected linear interpolation. Explicit "metadata" uses corrected interpolation for tags with false, missing, or null Step metadata. Metadata modes require a metadata source configured with m_source.
+            source_metadata (optional str): Legacy metadata source argument; configure the Step metadata source with m_source.
             include_bad_data (optional bool): Include "Bad" data points with True or remove "Bad" data points with False
             window_length (optional int): Boundary search window in days (0-366). Defaults to 1 for legacy modes and 7 for explicit linear modes.
             pivot (optional bool): Pivot the data on the timestamp column with True or do not pivot the data with False
@@ -703,7 +703,7 @@ class TimeSeriesQueryBuilder:
             "include_bad_data": include_bad_data,
             "time_interval_rate": time_interval_rate,
             "time_interval_unit": time_interval_unit,
-            "step": step,
+            "step": "metadata" if step is None else step,
             "step_was_provided": step is not None,
             "source_metadata": (
                 None

@@ -29,6 +29,9 @@ from src.sdk.python.rtdip_sdk.queries.time_series._time_series_query_builder imp
 from src.sdk.python.rtdip_sdk.queries.time_series._boundary_search import (
     extract_boundary_search_status,
 )
+from src.sdk.python.rtdip_sdk.queries.time_series.time_series_query_builder import (
+    TimeSeriesQueryBuilder,
+)
 from tests.sdk.python.rtdip_sdk.queries.time_series._test_base import (
     _test_base_succeed,
     _test_base_fails,
@@ -782,6 +785,63 @@ def test_time_weighted_average_omitted_step_retains_legacy_metadata_query(
     assert parameters["step"] == "metadata"
     assert parameters["step_was_provided"] is False
     assert "boundary_times AS" not in expected_query
+
+
+@pytest.mark.parametrize(
+    "step_arguments,step_was_provided",
+    [({}, False), ({"step": None}, False), ({"step": "metadata"}, True)],
+)
+def test_sdk_twa_omitted_step_uses_legacy_metadata(
+    mocker, step_arguments, step_was_provided
+):
+    execute = mocker.patch(
+        "src.sdk.python.rtdip_sdk.queries.time_series.time_series_query_builder.time_weighted_average.get"
+    )
+    builder = TimeSeriesQueryBuilder().connect(mocker.Mock()).source("catalog.events")
+
+    builder.time_weighted_average(
+        tagname_filter=["tag"],
+        start_date="2025-01-01T00:00:00+00:00",
+        end_date="2025-01-02T00:00:00+00:00",
+        time_interval_rate="1",
+        time_interval_unit="day",
+        **step_arguments,
+    )
+
+    parameters = execute.call_args.args[1]
+    assert parameters["step"] == "metadata"
+    assert parameters["step_was_provided"] is step_was_provided
+
+
+@pytest.mark.parametrize("step_arguments", [{}, {"step": None}])
+def test_sdk_twa_omitted_step_builds_metadata_query(mocker, step_arguments):
+    expected = pd.DataFrame(
+        {"EventTime": ["2025-01-01T00:00:00Z"], "TagName": ["tag"], "Value": [1.0]}
+    )
+    cursor = mocker.Mock()
+    cursor.fetch_all.return_value = expected
+    connection = mocker.Mock()
+    connection.cursor.return_value = cursor
+
+    result = (
+        TimeSeriesQueryBuilder()
+        .connect(connection)
+        .source("catalog.sensors.events")
+        .m_source("catalog.sensors.metadata")
+        .time_weighted_average(
+            tagname_filter=["tag"],
+            start_date="2025-01-01T00:00:00+00:00",
+            end_date="2025-01-02T00:00:00+00:00",
+            time_interval_rate="1",
+            time_interval_unit="day",
+            **step_arguments,
+        )
+    )
+
+    pd.testing.assert_frame_equal(result, expected)
+    query = cursor.execute.call_args.args[0]
+    assert "`catalog`.`sensors`.`metadata`" in query
+    assert "`None`" not in query
 
 
 def test_time_weighted_average_pivot(mocker: MockerFixture):

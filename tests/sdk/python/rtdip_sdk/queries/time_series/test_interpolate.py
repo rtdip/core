@@ -20,6 +20,7 @@ sys.path.insert(0, ".")
 from pytest_mock import MockerFixture
 from src.sdk.python.rtdip_sdk.connectors import DatabricksSQLConnection
 from src.sdk.python.rtdip_sdk.queries.time_series.interpolate import (
+    _combine_results,
     get as interpolate_get,
 )
 from src.sdk.python.rtdip_sdk.queries.time_series._time_series_query_builder import (
@@ -27,6 +28,9 @@ from src.sdk.python.rtdip_sdk.queries.time_series._time_series_query_builder imp
 )
 from src.sdk.python.rtdip_sdk.queries.time_series._boundary_search import (
     extract_boundary_search_status,
+)
+from src.sdk.python.rtdip_sdk.queries.time_series.time_series_query_builder import (
+    TimeSeriesQueryBuilder,
 )
 from tests.sdk.python.rtdip_sdk.queries.time_series._test_base import (
     _test_base_succeed,
@@ -102,6 +106,52 @@ def test_interpolate_step_modes_query():
     assert "_InterpolateBoundarySearchIncomplete" in api_query
 
 
+@pytest.mark.parametrize("window_length", [None, 1])
+def test_sdk_linear_interpolation_from_source_without_metadata(mocker, window_length):
+    expected = pd.DataFrame(
+        {"EventTime": ["2025-01-01T00:00:00Z"], "TagName": ["tag"], "Value": [1.0]}
+    )
+    cursor = mocker.Mock()
+    if window_length is None:
+        cursor.fetch_all.side_effect = [
+            pd.DataFrame(
+                {
+                    "TagName": ["tag"],
+                    "HasPrevious": [1],
+                    "HasNext": [1],
+                    "HasLinear": [1],
+                }
+            ),
+            expected,
+        ]
+    else:
+        cursor.fetch_all.return_value = expected
+    connection = mocker.Mock()
+    connection.cursor.return_value = cursor
+
+    result = (
+        TimeSeriesQueryBuilder()
+        .connect(connection)
+        .source("catalog.sensors.events")
+        .interpolate(
+            tagname_filter=["tag"],
+            start_date="2025-01-01T00:00:00+00:00",
+            end_date="2025-01-01T01:00:00+00:00",
+            time_interval_rate="15",
+            time_interval_unit="minute",
+            step="false",
+            window_length=window_length,
+        )
+    )
+
+    pd.testing.assert_frame_equal(result, expected)
+    query = cursor.execute.call_args.args[0]
+    assert "`catalog`.`sensors`.`events`" in query
+    assert "metadata_modes" not in query
+    assert cursor.close.call_count == (2 if window_length is None else 1)
+    connection.close.assert_called_once()
+
+
 def test_interpolate_window_length_validation():
     parameters = MOCKED_INTERPOLATE_PARAMETER_DICT.copy()
     for window_length in (0, 366):
@@ -114,66 +164,275 @@ def test_interpolate_window_length_validation():
         _interpolation_query({**parameters, "step": "false", "window_length": 367})
 
 
-@pytest.mark.parametrize(
-    "step,boundary_flags,expected_windows",
-    [
-        ("false", [1, 0], [7, 30]),
-        ("metadata", [1, 1, 1, 1], [7, 30, 180, 366]),
-    ],
-)
-def test_interpolate_adaptive_boundary_search(
-    mocker: MockerFixture, step, boundary_flags, expected_windows
-):
-    parameters = MOCKED_INTERPOLATE_PARAMETER_DICT.copy()
-    parameters["step"] = step
-    executed_windows = []
+@pytest.mark.parametrize("result_type", ["dataframe", "json"])
+@pytest.mark.parametrize("step", ["false", "metadata"])
+def test_interpolate_adaptive_boundary_search(mocker, result_type, step):
+    parameters = {
+        **MOCKED_INTERPOLATE_PARAMETER_DICT,
+        "tag_names": ["fast", "slow", "missing"],
+        "step": step,
+        "case_insensitivity_tag_search": True,
+    }
+    probes = []
+    queries = []
+
+    def build_probe(query_parameters, window, interpolation_calendar_days):
+        assert interpolation_calendar_days
+        probes.append((window, query_parameters["tag_names"].copy()))
+        return "probe"
 
     def build_query(query_parameters, query_type):
-        executed_windows.append(query_parameters["_linear_window_length"])
-        return str(query_type)
+        queries.append(query_parameters.copy())
+        return "interpolate"
 
+    mocker.patch(
+        "src.sdk.python.rtdip_sdk.queries.time_series.interpolate._build_twa_boundary_probe",
+        side_effect=build_probe,
+    )
     mocker.patch(
         "src.sdk.python.rtdip_sdk.queries.time_series.interpolate._query_builder",
         side_effect=build_query,
     )
 
     class Cursor:
-        def __init__(self, boundary_flag):
-            self.boundary_flag = boundary_flag
-
         def execute(self, query):
-            return None
+            self.query = query
 
         def fetch_all(self):
-            envelope = {
-                "data": {
-                    "EventTime": "2025-01-01T00:00:00Z",
-                    "TagName": "mocked-TAGNAME",
-                    "Value": 1.0,
-                },
-                "_InterpolateBoundarySearchIncomplete": self.boundary_flag,
+            if self.query == "probe":
+                window, tags = probes[-1]
+                rows = [
+                    {
+                        "TagName": tag.upper(),
+                        "HasPrevious": int(tag != "missing"),
+                        "HasNext": int(
+                            tag == "fast" or (tag == "slow" and window >= 30)
+                        ),
+                        "HasLinear": 1,
+                    }
+                    for tag in tags
+                ]
+            else:
+                rows = [
+                    {
+                        "TagName": tag.upper(),
+                        "EventTime": "2025-01-01T00:00:00Z",
+                        "Value": 1.0,
+                        "_InterpolateBoundarySearchIncomplete": 0,
+                    }
+                    for tag in queries[-1]["tag_names"]
+                ]
+            if result_type == "dataframe":
+                return pd.DataFrame(rows)
+            if self.query != "probe":
+                rows = [
+                    {
+                        "data": {
+                            k: v
+                            for k, v in row.items()
+                            if k != "_InterpolateBoundarySearchIncomplete"
+                        },
+                        "_InterpolateBoundarySearchIncomplete": 0,
+                    }
+                    for row in rows
+                ]
+            return {
+                "data": ",".join(json.dumps(row) for row in rows),
+                "count": len(rows),
             }
-            serialized = json.dumps(envelope, separators=(",", ":"))
-            return {"data": serialized, "sample_row": serialized, "count": 1}
 
         def close(self):
             return None
 
     class Connection:
-        def __init__(self):
-            self.flags = iter(boundary_flags)
-
         def cursor(self):
-            return Cursor(next(self.flags))
+            return Cursor()
 
         def close(self):
             return None
 
     result = interpolate_get(Connection(), parameters)
+    assert probes == [
+        (7, ["fast", "slow", "missing"]),
+        (30, ["slow", "missing"]),
+        (180, ["missing"]),
+        (366, ["missing"]),
+    ]
+    assert [(q["_linear_window_length"], q["tag_names"]) for q in queries] == [
+        (7, ["fast"]),
+        (30, ["slow"]),
+        (366, ["missing"]),
+    ]
+    rows = (
+        result.to_dict("records")
+        if result_type == "dataframe"
+        else json.loads(f"[{result['data']}]")
+    )
+    assert [row["TagName"] for row in rows] == ["FAST", "MISSING", "SLOW"]
+    assert all("_InterpolateBoundarySearchIncomplete" not in row for row in rows)
 
-    assert executed_windows == expected_windows
-    result_row = json.loads(f"[{result['data']}]")[0]
-    assert "_InterpolateBoundarySearchIncomplete" not in result_row
+
+def test_interpolate_metadata_step_only_and_mixed_modes(mocker):
+    parameters = {
+        **MOCKED_INTERPOLATE_PARAMETER_DICT,
+        "tag_names": ["stepped", "mixed"],
+        "step": "metadata",
+    }
+    probes = []
+    queries = []
+
+    def build_probe(params, window, interpolation_calendar_days):
+        probes.append((window, params["tag_names"].copy()))
+        return "probe"
+
+    def build_query(params, query_type):
+        queries.append(params.copy())
+        return "query"
+
+    mocker.patch(
+        "src.sdk.python.rtdip_sdk.queries.time_series.interpolate._build_twa_boundary_probe",
+        side_effect=build_probe,
+    )
+    mocker.patch(
+        "src.sdk.python.rtdip_sdk.queries.time_series.interpolate._query_builder",
+        side_effect=build_query,
+    )
+
+    class Cursor:
+        def execute(self, query):
+            self.query = query
+
+        def fetch_all(self):
+            if self.query == "probe":
+                window, tags = probes[-1]
+                return pd.DataFrame(
+                    [
+                        {
+                            "TagName": tag,
+                            "HasPrevious": 1,
+                            "HasNext": 1,
+                            "HasPreviousEvent": int(tag == "mixed"),
+                            "HasNextEvent": int(tag == "mixed" and window >= 30),
+                            "IsStep": 1,
+                            "HasLinear": int(tag == "mixed"),
+                        }
+                        for tag in tags
+                    ]
+                )
+            return pd.DataFrame({"TagName": queries[-1]["tag_names"], "Value": [1.0]})
+
+        def close(self):
+            pass
+
+    connection = mocker.Mock()
+    connection.cursor.side_effect = Cursor
+    interpolate_get(connection, parameters)
+    assert probes == [(7, ["stepped", "mixed"]), (30, ["mixed"])]
+    assert [(q["_linear_window_length"], q["tag_names"]) for q in queries] == [
+        (7, ["stepped"]),
+        (30, ["mixed"]),
+    ]
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        {"pivot": True},
+        {"display_uom": True},
+        {"limit": 1},
+        {"offset": 1},
+        {"sort": False},
+    ],
+)
+def test_interpolate_global_output_modes_use_one_query(mocker, option):
+    parameters = {
+        **MOCKED_INTERPOLATE_PARAMETER_DICT,
+        "tag_names": ["fast", "slow"],
+        "step": "false",
+        **option,
+    }
+    mocker.patch(
+        "src.sdk.python.rtdip_sdk.queries.time_series.interpolate._adaptive_windows",
+        return_value={"fast": 7, "slow": 366},
+    )
+    builder = mocker.patch(
+        "src.sdk.python.rtdip_sdk.queries.time_series.interpolate._query_builder",
+        return_value="query",
+    )
+    cursor = mocker.Mock()
+    cursor.fetch_all.return_value = pd.DataFrame({"Value": [1.0]})
+    connection = mocker.Mock()
+    connection.cursor.return_value = cursor
+    interpolate_get(connection, parameters)
+    query_parameters = builder.call_args.args[0]
+    assert query_parameters["_linear_window_length"] == 366
+    assert query_parameters["tag_names"] == ["fast", "slow"]
+    builder.assert_called_once()
+
+
+def test_interpolate_boundary_probe_uses_calendar_days_and_mixed_metadata():
+    from src.sdk.python.rtdip_sdk.queries.time_series.time_weighted_average import (
+        _build_twa_boundary_probe,
+    )
+
+    parameters = {
+        **MOCKED_INTERPOLATE_PARAMETER_DICT,
+        "start_date": "2025-05-01T12:30:00+00:00",
+        "end_date": "2025-05-02T13:00:00+00:00",
+        "step": "metadata",
+        "include_bad_data": True,
+    }
+    sql = _build_twa_boundary_probe(parameters, 7, interpolation_calendar_days=True)
+    assert "date_sub(to_date(to_timestamp('2025-05-01T12:30:00+00:00')), 7)" in sql
+    assert "date_add(to_date(to_timestamp('2025-05-02T13:00:00+00:00')), 8)" in sql
+    assert "s.`Status` <> 'Bad'" in sql
+    assert "s.`Value` IS NOT NULL" in sql
+    assert (
+        "MAX(CASE WHEN NOT IFNULL(m.Step, false) THEN 1 ELSE 0 END) AS HasLinear" in sql
+    )
+
+
+def test_interpolate_combines_dataframe_json_envelopes_in_tag_order():
+    frames = [
+        pd.DataFrame({"Value": [json.dumps({"TagName": "B", "Value": 2})]}),
+        pd.DataFrame({"Value": [json.dumps({"TagName": "A", "Value": 1})]}),
+    ]
+    combined = _combine_results(frames, "TagName")
+    assert [json.loads(value)["TagName"] for value in combined["Value"]] == ["A", "B"]
+
+
+def test_interpolate_rejects_missing_probe_results(mocker):
+    parameters = {**MOCKED_INTERPOLATE_PARAMETER_DICT, "step": "false"}
+    connection = mocker.Mock()
+    connection.cursor.return_value.fetch_all.return_value = pd.DataFrame()
+    with pytest.raises(ValueError, match="Missing interpolation boundary probe result"):
+        interpolate_get(connection, parameters)
+
+
+def test_interpolate_retries_if_final_boundary_status_changes(mocker):
+    parameters = {**MOCKED_INTERPOLATE_PARAMETER_DICT, "step": "false"}
+    mocker.patch(
+        "src.sdk.python.rtdip_sdk.queries.time_series.interpolate._adaptive_windows",
+        return_value={parameters["tag_names"][0]: 7},
+    )
+    windows = []
+
+    def build_query(query_parameters, query_type):
+        windows.append(query_parameters["_linear_window_length"])
+        return "query"
+
+    mocker.patch(
+        "src.sdk.python.rtdip_sdk.queries.time_series.interpolate._query_builder",
+        side_effect=build_query,
+    )
+    connection = mocker.Mock()
+    connection.cursor.return_value.fetch_all.side_effect = [
+        pd.DataFrame({"Value": [1], "_InterpolateBoundarySearchIncomplete": [1]}),
+        pd.DataFrame({"Value": [2], "_InterpolateBoundarySearchIncomplete": [0]}),
+    ]
+    result = interpolate_get(connection, parameters)
+    assert windows == [7, 30]
+    assert result["Value"].tolist() == [2]
 
 
 def test_interpolate_explicit_window_and_legacy_modes_do_not_retry(

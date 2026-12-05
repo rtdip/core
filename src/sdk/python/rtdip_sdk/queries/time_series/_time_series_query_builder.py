@@ -347,11 +347,6 @@ def _build_linear_interpolate_raw_ctes(
         if source is not None
         else f"`{business_unit.lower()}`.`sensors`.`{asset.lower()}_{data_security_level.lower()}_events_{data_type.lower()}`"
     )
-    metadata_table = (
-        f"{metadata_source.lower()}"
-        if metadata_source is not None
-        else f"`{business_unit.lower()}`.`sensors`.`{asset.lower()}_{data_security_level.lower()}_metadata`"
-    )
     status_sql = f"`{status_column}`" if include_status else "'Good' AS `Status`"
     bad_filter = (
         f" AND `{status_column}` <> 'Bad'"
@@ -455,6 +450,11 @@ def _build_linear_interpolate_raw_ctes(
             + f"WHERE {linear_event_filter} OR events._SourceTime = bounds.PreviousEventTime OR events._SourceTime = bounds.NextEventTime)"
         )
 
+    metadata_table = (
+        f"{metadata_source.lower()}"
+        if metadata_source is not None
+        else f"`{business_unit.lower()}`.`sensors`.`{asset.lower()}_{data_security_level.lower()}_metadata`"
+    )
     metadata_join = (
         f"UPPER(requested.`{tagname_column}`) = UPPER(m.`{metadata_tagname_column}`)"
         if case_insensitivity_tag_search
