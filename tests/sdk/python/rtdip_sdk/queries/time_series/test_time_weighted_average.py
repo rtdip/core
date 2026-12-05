@@ -130,12 +130,12 @@ def test_time_weighted_average_corrected_ctes_are_closed():
 
 
 def test_metadata_boundary_probe_qualifies_tag_column():
-    from src.sdk.python.rtdip_sdk.queries.time_series.time_weighted_average import (
-        _build_twa_boundary_probe,
+    from src.sdk.python.rtdip_sdk.queries.time_series._boundary_search import (
+        build_boundary_probe,
     )
 
     parameters = {**MOCKED_TWA_PARAMETER_DICT, "step": "metadata"}
-    query = _build_twa_boundary_probe(parameters, 7)
+    query = build_boundary_probe(parameters, 7)
     assert "SELECT requested.`TagName` AS `TagName`" in query
     assert "GROUP BY requested.`TagName`" in query
     assert "IFNULL(m.Step, false) OR" in query
@@ -143,18 +143,37 @@ def test_metadata_boundary_probe_qualifies_tag_column():
     assert "AND `EventTime` <= to_timestamp('2011-01-01T00:00:00+00:00'))" in query
     assert "OR (`EventTime` >= to_timestamp('2011-01-02T23:59:59+00:00')" in query
     assert query.count("(") == query.count(")")
-    json_query = _build_twa_boundary_probe({**parameters, "to_json": True}, 7)
+    json_query = build_boundary_probe({**parameters, "to_json": True}, 7)
     assert json_query.startswith("SELECT to_json(struct(*)) AS Value FROM (")
 
 
-def test_twa_incomplete_probe_result_retries():
-    from src.sdk.python.rtdip_sdk.queries.time_series.time_weighted_average import (
-        _read_probe_status,
+def test_boundary_probe_limits_each_side_to_unresolved_tags():
+    from src.sdk.python.rtdip_sdk.queries.time_series._boundary_search import (
+        build_boundary_probe,
     )
 
-    assert _read_probe_status(pd.DataFrame())
-    assert _read_probe_status(pd.DataFrame({"HasPrevious": [1]}))
-    assert not _read_probe_status(pd.DataFrame({"HasPrevious": [1], "HasNext": [1]}))
+    parameters = {
+        **MOCKED_TWA_PARAMETER_DICT,
+        "tag_names": ["a", "b"],
+        "step": "false",
+        "_boundary_previous_tags": ["a"],
+        "_boundary_next_tags": ["b"],
+    }
+    query = build_boundary_probe(parameters, 30)
+    assert "AND `TagName` IN ('a')) OR" in query
+    assert "AND `TagName` IN ('b')))" in query
+    assert "timestampadd(day, -30," in query
+    assert "timestampadd(day, 30," in query
+
+
+def test_twa_incomplete_probe_result_retries():
+    from src.sdk.python.rtdip_sdk.queries.time_series._boundary_search import (
+        probe_is_incomplete,
+    )
+
+    assert probe_is_incomplete(pd.DataFrame())
+    assert probe_is_incomplete(pd.DataFrame({"HasPrevious": [1]}))
+    assert not probe_is_incomplete(pd.DataFrame({"HasPrevious": [1], "HasNext": [1]}))
 
 
 def test_linear_twa_includes_raw_events_in_window_integration():
@@ -415,8 +434,8 @@ def test_time_weighted_average_probes_only_unresolved_tags(mocker, result_type):
         probes.append((window, query_parameters["tag_names"].copy()))
         side_probes.append(
             (
-                query_parameters["_twa_previous_tags"].copy(),
-                query_parameters["_twa_next_tags"].copy(),
+                query_parameters["_boundary_previous_tags"].copy(),
+                query_parameters["_boundary_next_tags"].copy(),
             )
         )
         return "probe"
@@ -426,7 +445,7 @@ def test_time_weighted_average_probes_only_unresolved_tags(mocker, result_type):
         return "twa"
 
     mocker.patch(
-        "src.sdk.python.rtdip_sdk.queries.time_series.time_weighted_average._build_twa_boundary_probe",
+        "src.sdk.python.rtdip_sdk.queries.time_series.time_weighted_average.build_boundary_probe",
         side_effect=build_probe,
     )
     mocker.patch(
@@ -510,7 +529,7 @@ def test_metadata_twa_keeps_step_tags_and_tracks_linear_boundaries(mocker):
         return "twa"
 
     mocker.patch(
-        "src.sdk.python.rtdip_sdk.queries.time_series.time_weighted_average._build_twa_boundary_probe",
+        "src.sdk.python.rtdip_sdk.queries.time_series.time_weighted_average.build_boundary_probe",
         side_effect=build_probe,
     )
     mocker.patch(

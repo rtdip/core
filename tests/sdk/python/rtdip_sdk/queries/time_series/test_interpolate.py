@@ -176,8 +176,8 @@ def test_interpolate_adaptive_boundary_search(mocker, result_type, step):
     probes = []
     queries = []
 
-    def build_probe(query_parameters, window, interpolation_calendar_days):
-        assert interpolation_calendar_days
+    def build_probe(query_parameters, window, calendar_day_bounds):
+        assert calendar_day_bounds
         probes.append((window, query_parameters["tag_names"].copy()))
         return "probe"
 
@@ -186,7 +186,7 @@ def test_interpolate_adaptive_boundary_search(mocker, result_type, step):
         return "interpolate"
 
     mocker.patch(
-        "src.sdk.python.rtdip_sdk.queries.time_series.interpolate._build_twa_boundary_probe",
+        "src.sdk.python.rtdip_sdk.queries.time_series.interpolate.build_boundary_probe",
         side_effect=build_probe,
     )
     mocker.patch(
@@ -281,7 +281,7 @@ def test_interpolate_metadata_step_only_and_mixed_modes(mocker):
     probes = []
     queries = []
 
-    def build_probe(params, window, interpolation_calendar_days):
+    def build_probe(params, window, calendar_day_bounds):
         probes.append((window, params["tag_names"].copy()))
         return "probe"
 
@@ -290,7 +290,7 @@ def test_interpolate_metadata_step_only_and_mixed_modes(mocker):
         return "query"
 
     mocker.patch(
-        "src.sdk.python.rtdip_sdk.queries.time_series.interpolate._build_twa_boundary_probe",
+        "src.sdk.python.rtdip_sdk.queries.time_series.interpolate.build_boundary_probe",
         side_effect=build_probe,
     )
     mocker.patch(
@@ -371,8 +371,8 @@ def test_interpolate_global_output_modes_use_one_query(mocker, option):
 
 
 def test_interpolate_boundary_probe_uses_calendar_days_and_mixed_metadata():
-    from src.sdk.python.rtdip_sdk.queries.time_series.time_weighted_average import (
-        _build_twa_boundary_probe,
+    from src.sdk.python.rtdip_sdk.queries.time_series._boundary_search import (
+        build_boundary_probe,
     )
 
     parameters = {
@@ -382,7 +382,7 @@ def test_interpolate_boundary_probe_uses_calendar_days_and_mixed_metadata():
         "step": "metadata",
         "include_bad_data": True,
     }
-    sql = _build_twa_boundary_probe(parameters, 7, interpolation_calendar_days=True)
+    sql = build_boundary_probe(parameters, 7, calendar_day_bounds=True)
     assert "date_sub(to_date(to_timestamp('2025-05-01T12:30:00+00:00')), 7)" in sql
     assert "date_add(to_date(to_timestamp('2025-05-02T13:00:00+00:00')), 8)" in sql
     assert "s.`Status` <> 'Bad'" in sql

@@ -15,9 +15,13 @@
 import logging
 import json
 import pandas as pd
-from ._boundary_search import extract_boundary_search_status
-from ._time_series_query_builder import _parse_dates, _query_builder
-from .time_weighted_average import _build_twa_boundary_probe, _probe_boundary_flags
+from ._boundary_search import (
+    build_boundary_probe,
+    extract_boundary_search_status,
+    probe_boundary_flags,
+)
+from .._utilities_query_builder import _parse_dates
+from ._time_series_query_builder import _query_builder
 
 
 def _execute(connection, query):
@@ -38,11 +42,12 @@ def _adaptive_windows(connection, parameters, search_windows):
     parsed_parameters = _parse_dates(parameters.copy())
     for window in search_windows:
         probe_parameters = {**parsed_parameters, "tag_names": remaining}
-        probe = _build_twa_boundary_probe(
-            probe_parameters, window, interpolation_calendar_days=True
-        )
-        flags = _probe_boundary_flags(
-            _execute(connection, probe), tag_column, case_insensitive, True
+        probe = build_boundary_probe(probe_parameters, window, calendar_day_bounds=True)
+        flags = probe_boundary_flags(
+            _execute(connection, probe),
+            tag_column,
+            case_insensitive,
+            include_linear=True,
         )
         unresolved = []
         for tag in remaining:
