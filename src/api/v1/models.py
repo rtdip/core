@@ -25,7 +25,7 @@ from pydantic import (
     BaseModel,
 )
 from typing import Annotated, List, Union, Dict, Any
-from fastapi import Query, Header, Depends, HTTPException
+from fastapi import Query, Header, Depends, HTTPException, Request
 from datetime import date
 from src.api.auth.azuread import oauth2_scheme
 from typing import Generic, TypeVar, Optional
@@ -402,11 +402,35 @@ class LimitOffsetQueryParams:
 class InterpolateQueryParams:
     def __init__(
         self,
+        request: Request,
         time_interval_rate: str = DuplicatedQueryParameters.time_interval_rate,
         time_interval_unit: str = DuplicatedQueryParameters.time_interval_unit,
+        window_length: int = Query(
+            default=7,
+            ge=0,
+            le=366,
+            description="Fixed boundary-search window in days (0-366); when omitted, false/metadata modes expand through 7, 30, 180, and 366 days",
+        ),
+        step: Optional[str] = Query(
+            default=None,
+            description='Omit or pass null to retain the current interpolation. Explicit step can be "true", "false", or "metadata".',
+            examples=[None, "true", "false", "metadata"],
+        ),
     ):
         self.time_interval_rate = time_interval_rate
         self.time_interval_unit = time_interval_unit
+        self.window_length = window_length
+        self.window_length_was_provided = "window_length" in request.query_params
+        if step is not None and step.lower() == "null":
+            step = None
+        if step is not None:
+            step = step.lower()
+            if step not in ("true", "false", "metadata"):
+                raise HTTPException(
+                    status_code=422,
+                    detail="step must be one of: true, false, metadata, or null",
+                )
+        self.step = step
 
 
 class InterpolationAtTimeQueryParams:
@@ -443,21 +467,28 @@ class InterpolationAtTimeQueryParams:
 class TimeWeightedAverageQueryParams:
     def __init__(
         self,
+        request: Request,
         time_interval_rate: str = DuplicatedQueryParameters.time_interval_rate,
         time_interval_unit: str = DuplicatedQueryParameters.time_interval_unit,
         window_length: int = Query(
-            default=1, description="Window Length in days", examples=[1]
+            default=1,
+            ge=0,
+            le=366,
+            description="Window length in days (0-366)",
+            examples=[1, 7, 30],
         ),
         step: str = Query(
             default="metadata",
-            description='Step can be "true", "false" or "metadata". "metadata" will retrieve the step value from the metadata table.',
+            description='Step can be "true", "false" or "metadata". Omitting step preserves legacy metadata behavior. Explicit "false" applies corrected linear interpolation; explicit "metadata" applies it to tags with false, missing, or null Step metadata.',
             examples=["true", "false", "metadata"],
         ),
     ):
         self.time_interval_rate = time_interval_rate
         self.time_interval_unit = time_interval_unit
         self.window_length = window_length
+        self.window_length_was_provided = "window_length" in request.query_params
         self.step = step
+        self.step_was_provided = "step" in request.query_params
 
 
 class CircularAverageQueryParams:
