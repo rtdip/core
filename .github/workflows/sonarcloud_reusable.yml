@@ -97,22 +97,23 @@ jobs:
         run: |
           mkdocs build --strict
 
-      - name: Override Coverage Source Path for Sonar
-        run: |
-          sed -i "s/<source>\/home\/runner\/work\/core\/core<\/source>/<source>\/github\/workspace<\/source>/g" /home/runner/work/core/core/coverage-reports/coverage-unittests.xml
+      # Temporarily disabled pending resolution of SonarCloud authorization.
+      # - name: Override Coverage Source Path for Sonar
+      #   run: |
+      #     sed -i "s/<source>\/home\/runner\/work\/core\/core<\/source>/<source>\/github\/workspace<\/source>/g" /home/runner/work/core/core/coverage-reports/coverage-unittests.xml
 
-      - name: SonarCloud Scan
-        uses: SonarSource/sonarqube-scan-action@master
-        with:
-          args: >
-            -Dsonar.organization=rtdip
-            -Dsonar.projectKey=rtdip_core
-            -Dsonar.python.coverage.reportPaths=coverage-reports/coverage-unittests.xml
-            -Dsonar.python.version=3.12
-            -Dsonar.scm.revision=${{ inputs.HEAD_SHA }}
-            -Dsonar.pullrequest.key=${{ inputs.PR_NUMBER }}
-            -Dsonar.pullrequest.branch=${{ inputs.PR_HEAD_REF }}
-            -Dsonar.pullrequest.base=${{ inputs.PR_BASE_REF }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # Needed to get PR information, if any
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      # - name: SonarCloud Scan
+      #   uses: SonarSource/sonarqube-scan-action@master
+      #   with:
+      #     args: >
+      #       -Dsonar.organization=rtdip
+      #       -Dsonar.projectKey=rtdip_core
+      #       -Dsonar.python.coverage.reportPaths=coverage-reports/coverage-unittests.xml
+      #       -Dsonar.python.version=3.12
+      #       -Dsonar.scm.revision=${{ inputs.HEAD_SHA }}
+      #       -Dsonar.pullrequest.key=${{ inputs.PR_NUMBER }}
+      #       -Dsonar.pullrequest.branch=${{ inputs.PR_HEAD_REF }}
+      #       -Dsonar.pullrequest.base=${{ inputs.PR_BASE_REF }}
+      #   env:
+      #     GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # Needed to get PR information, if any
+      #     SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
