@@ -10,6 +10,16 @@ RTDIP SDK provides functionality to connect to and query its data using connecto
 
 Enables connectivity to Databricks using the [Databricks SQL Connector](https://pypi.org/project/databricks-sql-connector/) which does not require any ODBC installation. 
 
+RTDIP uses Databricks SQL Connector 4.7 or later within the 4.x series, with its
+`pyarrow` extra enabled for Arrow result fetching. SDK dependencies require
+PyArrow 23.0.1 or later, OAuthLib 4.0.1 or later within the 4.x series, and
+Thrift 0.24.0 or later. Upgrade the SDK
+and resolve its dependencies together rather than retaining the connector 3.6.x
+constraints. Python 3.10, 3.11, and 3.12 remain supported.
+The conda environment installs the connector and OAuthLib through pip for
+Python 3.10 compatibility, and gRPC through pip to avoid native library
+conflicts with conda Arrow.
+
 For more information refer to this [documentation](https://docs.databricks.com/dev-tools/python-sql-connector.html) and for the specific implementation within the RTDIP SDK, refer to this [link](https://www.rtdip.io/sdk/code-reference/query/connectors/db-sql-connector/).
 
 ```python
