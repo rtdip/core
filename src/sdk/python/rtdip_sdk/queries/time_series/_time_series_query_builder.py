@@ -308,6 +308,193 @@ def _build_raw_query_for_interpolate(
     return raw_query_sql
 
 
+def _build_linear_interpolate_raw_ctes(
+    timestamp_column,
+    tagname_column,
+    status_column,
+    value_column,
+    start_date,
+    end_date,
+    time_zone,
+    time_interval_unit,
+    window_length,
+    source,
+    business_unit,
+    asset,
+    data_security_level,
+    data_type,
+    tag_names,
+    include_status,
+    include_bad_data,
+    case_insensitivity_tag_search,
+    step,
+    metadata_source,
+    metadata_tagname_column,
+    adaptive_search=False,
+):
+    """Fetch real interpolation boundaries only for explicit linear modes."""
+    time_gradient_map = {
+        "minute": (5, "minute"),
+        "second": (60, "second"),
+        "hour": (1, "hour"),
+        "day": (1, "day"),
+    }
+    gradient_value, gradient_unit = time_gradient_map.get(
+        time_interval_unit, (5, "minute")
+    )
+    source_table = (
+        f"`{source.lower()}`"
+        if source is not None
+        else f"`{business_unit.lower()}`.`sensors`.`{asset.lower()}_{data_security_level.lower()}_events_{data_type.lower()}`"
+    )
+    status_sql = f"`{status_column}`" if include_status else "'Good' AS `Status`"
+    bad_filter = (
+        f" AND `{status_column}` <> 'Bad'"
+        if include_status and not include_bad_data
+        else ""
+    )
+    quoted_tag_names = "', '".join(
+        tag.upper() if case_insensitivity_tag_search else tag for tag in tag_names
+    )
+    requested_tag_filter = (
+        f"UPPER(`{tagname_column}`) IN ('{quoted_tag_names}')"
+        if case_insensitivity_tag_search
+        else f"`{tagname_column}` IN ('{quoted_tag_names}')"
+    )
+    selected_tag = (
+        f"UPPER(`{tagname_column}`) AS `{tagname_column}`"
+        if case_insensitivity_tag_search
+        else f"`{tagname_column}`"
+    )
+    if case_insensitivity_tag_search:
+        metadata_tag_filter = f"UPPER(`{tagname_column}`) IN (SELECT UPPER(`{tagname_column}`) FROM metadata_modes WHERE Step = false)"
+        step_tag_filter = f"UPPER(`{tagname_column}`) IN (SELECT UPPER(`{tagname_column}`) FROM metadata_modes WHERE Step = true)"
+    else:
+        metadata_tag_filter = f"`{tagname_column}` IN (SELECT `{tagname_column}` FROM metadata_modes WHERE Step = false)"
+        step_tag_filter = f"`{tagname_column}` IN (SELECT `{tagname_column}` FROM metadata_modes WHERE Step = true)"
+
+    source_events = (
+        f"source_events AS (SELECT DISTINCT {selected_tag}, `{timestamp_column}` AS _SourceTime, "
+        f"from_utc_timestamp(date_trunc('millisecond', `{timestamp_column}`), '{time_zone}') AS `{timestamp_column}`, "
+        f"{status_sql}, `{value_column}` FROM {source_table} WHERE "
+    )
+
+    boundary_flags = (
+        f", MAX(CASE WHEN _SourceTime <= to_timestamp('{start_date}') AND `{status_column if include_status else 'Status'}` <> 'Bad' AND `{value_column}` IS NOT NULL THEN 1 ELSE 0 END) AS HasPrevious, "
+        f"MAX(CASE WHEN _SourceTime >= to_timestamp('{end_date}') AND `{status_column if include_status else 'Status'}` <> 'Bad' AND `{value_column}` IS NOT NULL THEN 1 ELSE 0 END) AS HasNext "
+        if adaptive_search
+        else ""
+    )
+    boundary_times = (
+        f"boundary_times AS (SELECT `{tagname_column}`, "
+        f"MAX(CASE WHEN _SourceTime < to_timestamp('{start_date}') THEN _SourceTime END) AS PreviousEventTime, "
+        f"MIN(CASE WHEN _SourceTime > to_timestamp('{end_date}') THEN _SourceTime END) AS NextEventTime "
+        + boundary_flags
+        + "FROM source_events GROUP BY `"
+        + tagname_column
+        + "`)"
+    )
+    boundary_status_cte = ""
+    if adaptive_search:
+        requested_tags = "requested_tags" if step == "false" else "metadata_modes"
+        boundary_tag_join = (
+            f"UPPER(requested.`{tagname_column}`) = UPPER(bounds.`{tagname_column}`)"
+            if case_insensitivity_tag_search
+            else f"requested.`{tagname_column}` = bounds.`{tagname_column}`"
+        )
+        boundary_status_cte = (
+            f"boundary_status AS (SELECT requested.`{tagname_column}`, "
+            "CASE WHEN bounds.HasPrevious = 1 AND bounds.HasNext = 1 THEN 0 ELSE 1 END "
+            f"AS BoundarySearchIncomplete FROM {requested_tags} requested "
+            f"LEFT JOIN boundary_times bounds ON {boundary_tag_join}"
+            + (" WHERE requested.Step = false" if step == "metadata" else "")
+            + ")"
+        )
+    requested_tags_cte = (
+        f"requested_tags AS (SELECT explode(array('{quoted_tag_names}')) AS `{tagname_column}`), "
+        if adaptive_search and step == "false"
+        else ""
+    )
+
+    linear_search_filter = (
+        f"to_date(`{timestamp_column}`) BETWEEN date_sub(to_date(to_timestamp('{start_date}')), "
+        f"{window_length}) AND date_add(to_date(to_timestamp('{end_date}')), {window_length})"
+    )
+    linear_event_filter = (
+        f"to_date(events._SourceTime) BETWEEN date_sub(to_date(to_timestamp('{start_date}')), "
+        f"{window_length}) AND date_add(to_date(to_timestamp('{end_date}')), {window_length})"
+    )
+    step_buffer_filter = (
+        f"`{timestamp_column}` BETWEEN timestampadd({gradient_unit}, -{gradient_value}, "
+        f"to_timestamp('{start_date}')) AND timestampadd({gradient_unit}, {gradient_value}, "
+        f"to_timestamp('{end_date}'))"
+    )
+    raw_select = (
+        f"SELECT DISTINCT events.`{tagname_column}`, events.`{timestamp_column}`, "
+        f"events.`{status_column if include_status else 'Status'}`, events.`{value_column}` "
+    )
+
+    if step == "false":
+        return (
+            requested_tags_cte
+            + source_events
+            + requested_tag_filter
+            + f" AND {linear_search_filter}"
+            + bad_filter
+            + "), "
+            + boundary_times
+            + (", " + boundary_status_cte if adaptive_search else "")
+            + ", raw AS ("
+            + raw_select
+            + f"FROM source_events events LEFT JOIN boundary_times bounds ON events.`{tagname_column}` = bounds.`{tagname_column}` "
+            + f"WHERE {linear_event_filter} OR events._SourceTime = bounds.PreviousEventTime OR events._SourceTime = bounds.NextEventTime)"
+        )
+
+    metadata_table = (
+        f"{metadata_source.lower()}"
+        if metadata_source is not None
+        else f"`{business_unit.lower()}`.`sensors`.`{asset.lower()}_{data_security_level.lower()}_metadata`"
+    )
+    metadata_join = (
+        f"UPPER(requested.`{tagname_column}`) = UPPER(m.`{metadata_tagname_column}`)"
+        if case_insensitivity_tag_search
+        else f"requested.`{tagname_column}` = m.`{metadata_tagname_column}`"
+    )
+    metadata_modes = (
+        f"metadata_modes AS (SELECT requested.`{tagname_column}`, IFNULL(m.`Step`, false) AS Step "
+        f"FROM (SELECT explode(array('{quoted_tag_names}')) AS `{tagname_column}`) requested "
+        f"LEFT JOIN {metadata_table} AS m ON {metadata_join})"
+    )
+    linear_events = (
+        source_events
+        + metadata_tag_filter
+        + f" AND {requested_tag_filter}"
+        + f" AND {linear_search_filter}"
+        + bad_filter
+        + "), "
+        + boundary_times
+        + (", " + boundary_status_cte if adaptive_search else "")
+        + ", linear_raw AS ("
+        + raw_select
+        + f"FROM source_events events LEFT JOIN boundary_times bounds ON events.`{tagname_column}` = bounds.`{tagname_column}` "
+        + f"WHERE {linear_event_filter} OR events._SourceTime = bounds.PreviousEventTime OR events._SourceTime = bounds.NextEventTime)"
+    )
+    step_events = (
+        f"step_raw AS (SELECT DISTINCT {selected_tag}, "
+        f"from_utc_timestamp(date_trunc('millisecond', `{timestamp_column}`), '{time_zone}') AS `{timestamp_column}`, "
+        f"{status_sql}, `{value_column}` FROM {source_table} WHERE {step_buffer_filter} "
+        f"AND {requested_tag_filter} AND {step_tag_filter}{bad_filter})"
+    )
+    return (
+        metadata_modes
+        + ", "
+        + linear_events
+        + ", "
+        + step_events
+        + ", raw AS (SELECT * FROM linear_raw UNION ALL SELECT * FROM step_raw)"
+    )
+
+
 def _build_resample_query(
     sql_query_list,
     sql_query_name,
@@ -436,9 +623,56 @@ def _build_interpolate_interpolate_cte(
     timestamp_column,
     tagname_column,
     value_column,
+    step=None,
+    metadata_source=None,
+    business_unit=None,
+    asset=None,
+    data_security_level=None,
+    metadata_tagname_column="TagName",
+    case_insensitivity_tag_search=False,
 ):
     """Build interpolate CTE that performs linear interpolation using unix_millis."""
-    return f"interpolate AS (SELECT `{timestamp_column}`, `{tagname_column}`, CASE WHEN `Prev` IS NOT NULL AND `Next` IS NOT NULL THEN `Prev`.`{value_column}` + ((`Next`.`{value_column}` - `Prev`.`{value_column}`) * (unix_millis(`{timestamp_column}`) - unix_millis(`Prev`.`{timestamp_column}`)) / (unix_millis(`Next`.`{timestamp_column}`) - unix_millis(`Prev`.`{timestamp_column}`))) WHEN `Prev` IS NOT NULL THEN `Prev`.`{value_column}` ELSE NULL END AS `{value_column}` FROM interpolate_calculate WHERE `SortKey` = 1)"
+    legacy_sql = f"interpolate AS (SELECT `{timestamp_column}`, `{tagname_column}`, CASE WHEN `Prev` IS NOT NULL AND `Next` IS NOT NULL THEN `Prev`.`{value_column}` + ((`Next`.`{value_column}` - `Prev`.`{value_column}`) * (unix_millis(`{timestamp_column}`) - unix_millis(`Prev`.`{timestamp_column}`)) / (unix_millis(`Next`.`{timestamp_column}`) - unix_millis(`Prev`.`{timestamp_column}`))) WHEN `Prev` IS NOT NULL THEN `Prev`.`{value_column}` ELSE NULL END AS `{value_column}` FROM interpolate_calculate WHERE `SortKey` = 1)"
+
+    if step is None or step == "false":
+        return legacy_sql
+
+    previous_value = (
+        f"CASE WHEN c.`Prev` IS NOT NULL THEN c.`Prev`.`{value_column}` ELSE NULL END"
+    )
+    if step == "true":
+        return (
+            f"interpolate AS (SELECT c.`{timestamp_column}`, c.`{tagname_column}`, "
+            f"{previous_value} AS `{value_column}` FROM interpolate_calculate c "
+            "WHERE c.`SortKey` = 1)"
+        )
+
+    if step != "metadata":
+        raise ValueError("step must be one of: true, false, metadata, or null")
+
+    metadata_table = (
+        metadata_source
+        if metadata_source is not None
+        else f"`{business_unit.lower()}`.`sensors`.`{asset.lower()}_{data_security_level.lower()}_metadata`"
+    )
+    tag_join = (
+        f"UPPER(c.`{tagname_column}`) = UPPER(m.`{metadata_tagname_column}`)"
+        if case_insensitivity_tag_search
+        else f"c.`{tagname_column}` = m.`{metadata_tagname_column}`"
+    )
+    linear_value = (
+        f"CASE WHEN c.`Prev` IS NOT NULL AND c.`Next` IS NOT NULL THEN "
+        f"c.`Prev`.`{value_column}` + ((c.`Next`.`{value_column}` - c.`Prev`.`{value_column}`) * "
+        f"(unix_millis(c.`{timestamp_column}`) - unix_millis(c.`Prev`.`{timestamp_column}`)) / "
+        f"(unix_millis(c.`Next`.`{timestamp_column}`) - unix_millis(c.`Prev`.`{timestamp_column}`))) "
+        f"WHEN c.`Prev` IS NOT NULL THEN c.`Prev`.`{value_column}` ELSE NULL END"
+    )
+    return (
+        f"interpolate AS (SELECT c.`{timestamp_column}`, c.`{tagname_column}`, "
+        f"CASE WHEN IFNULL(m.`Step`, false) THEN {previous_value} ELSE {linear_value} END "
+        f"AS `{value_column}` FROM interpolate_calculate c LEFT JOIN {metadata_table} AS m "
+        f"ON {tag_join} WHERE c.`SortKey` = 1)"
+    )
 
 
 def _build_interpolate_uom_cte(
@@ -495,6 +729,7 @@ def _build_interpolate_query(
     metadata_uom_column,
     case_insensitivity_tag_search,
     display_uom=False,
+    step=None,
 ):
     """Build the complete interpolate query with all CTEs.
 
@@ -531,6 +766,13 @@ def _build_interpolate_query(
         timestamp_column=timestamp_column,
         tagname_column=tagname_column,
         value_column=value_column,
+        step=step,
+        metadata_source=metadata_source,
+        business_unit=business_unit,
+        asset=asset,
+        data_security_level=data_security_level,
+        metadata_tagname_column=metadata_tagname_column,
+        case_insensitivity_tag_search=case_insensitivity_tag_search,
     )
 
     # Combine CTEs - conditionally include UOM
@@ -589,12 +831,12 @@ def _build_summary_query(
         [
             summary_query_sql,
             f"count(`{value_column}`) as Count,",
-            f"CAST(Avg(`{value_column}`) as decimal(10, 2)) as Avg,",
-            f"CAST(Min(`{value_column}`) as decimal(10, 2)) as Min,",
-            f"CAST(Max(`{value_column}`) as decimal(10, 2)) as Max,",
-            f"CAST(stddev(`{value_column}`) as decimal(10, 2)) as StDev,",
-            f"CAST(sum(`{value_column}`) as decimal(10, 2)) as Sum,",
-            f"CAST(variance(`{value_column}`) as decimal(10, 2)) as Var FROM",
+            f"CAST(Avg(`{value_column}`) as decimal(18, 2)) as Avg,",
+            f"CAST(Min(`{value_column}`) as decimal(18, 2)) as Min,",
+            f"CAST(Max(`{value_column}`) as decimal(18, 2)) as Max,",
+            f"CAST(stddev(`{value_column}`) as decimal(18, 2)) as StDev,",
+            f"CAST(sum(`{value_column}`) as decimal(18, 2)) as Sum,",
+            f"CAST(variance(`{value_column}`) as decimal(18, 2)) as Var FROM",
         ]
     )
 
@@ -726,17 +968,30 @@ def _build_uom_query(
 
 
 def _build_output_query(
-    sql_query_list, to_json, limit, offset, columns=None, order_by_clause=None
+    sql_query_list,
+    to_json,
+    limit,
+    offset,
+    columns=None,
+    order_by_clause=None,
+    additional_select_columns=None,
+    additional_json_field=None,
 ):
     parent_sql_query_name = sql_query_list[-1]["query_name"]
 
     output_sql_query = f"SELECT"
 
     if to_json == True:
+        json_struct = "struct(*)"
+        if additional_json_field is not None:
+            field_name, field_expression = additional_json_field
+            json_struct = (
+                f"named_struct('data', struct(*), '{field_name}', {field_expression})"
+            )
         output_sql_query = " ".join(
             [
                 output_sql_query,
-                "to_json(struct(*), map('timestampFormat', "
+                f"to_json({json_struct}, map('timestampFormat', "
                 "'yyyy-MM-dd\\'T\\'HH:mm:ss.SSSSSSSSSXXX'"
                 ")) AS Value",
             ]
@@ -745,6 +1000,9 @@ def _build_output_query(
         output_sql_query = " ".join([output_sql_query, ", ".join(columns)])
     else:
         output_sql_query = " ".join([output_sql_query, "*"])
+
+    if additional_select_columns and to_json != True:
+        output_sql_query += ", " + ", ".join(additional_select_columns)
 
     output_sql_query = " ".join([output_sql_query, f"FROM {parent_sql_query_name}"])
 
@@ -825,6 +1083,7 @@ def _raw_query(parameters_dict: dict) -> str:
         include_status=raw_parameters["include_status"],
         case_insensitivity_tag_search=raw_parameters["case_insensitivity_tag_search"],
         sort=raw_parameters["sort"],
+        include_bad_data=raw_parameters["include_bad_data"],
     )
 
     sql_query_list.append({"query_name": "raw", "sql_query": raw_query})
@@ -901,6 +1160,11 @@ def _sample_query_parameters(parameters_dict: dict) -> dict:
         "include_bad_data": parameters_dict["include_bad_data"],
         "time_interval_rate": parameters_dict["time_interval_rate"],
         "time_interval_unit": parameters_dict["time_interval_unit"],
+        "step": parameters_dict.get("step"),
+        "window_length": parameters_dict.get("window_length", 7),
+        "window_length_was_provided": parameters_dict.get(
+            "window_length_was_provided", "window_length" in parameters_dict
+        ),
         "agg_method": parameters_dict.get("agg_method", None),
         "fill": parameters_dict.get("fill", False),
         "time_zone": parameters_dict["time_zone"],
@@ -1178,33 +1442,74 @@ def _plot_query_parameters(parameters_dict: dict) -> dict:
 def _interpolation_query(parameters_dict: dict) -> str:
 
     interpolate_parameters = _sample_query_parameters(parameters_dict)
+    step = interpolate_parameters["step"]
+    if isinstance(step, str) and step.lower() == "null":
+        step = None
+    window_length_was_provided = interpolate_parameters["window_length_was_provided"]
+    adaptive_search = step in ("false", "metadata") and not window_length_was_provided
+    linear_window_length = parameters_dict.get(
+        "_linear_window_length",
+        7 if adaptive_search else interpolate_parameters["window_length"],
+    )
+    interpolate_parameters["step"] = step
+    interpolate_parameters["adaptive_search"] = adaptive_search
+    if not 0 <= interpolate_parameters["window_length"] <= 366:
+        raise ValueError("window_length must be between 0 and 366 days")
 
     sql_query_list = []
 
-    raw_query = _build_raw_query_for_interpolate(
-        sql_query_name="raw",
-        timestamp_column=interpolate_parameters["timestamp_column"],
-        tagname_column=interpolate_parameters["tagname_column"],
-        status_column=interpolate_parameters["status_column"],
-        value_column=interpolate_parameters["value_column"],
-        start_date=interpolate_parameters["start_date"],
-        end_date=interpolate_parameters["end_date"],
-        time_zone=interpolate_parameters.get("time_zone", "+0000"),
-        time_interval_unit=interpolate_parameters["time_interval_unit"],
-        deduplicate=True,
-        source=interpolate_parameters["source"],
-        business_unit=interpolate_parameters["business_unit"],
-        asset=interpolate_parameters["asset"],
-        data_security_level=interpolate_parameters["data_security_level"],
-        data_type=interpolate_parameters["data_type"],
-        tag_names=interpolate_parameters["tag_names"],
-        include_status=interpolate_parameters["include_status"],
-        include_bad_data=interpolate_parameters["include_bad_data"],
-        case_insensitivity_tag_search=interpolate_parameters[
-            "case_insensitivity_tag_search"
-        ],
-        sort=False,
-    )
+    if step in ("false", "metadata"):
+        raw_query = _build_linear_interpolate_raw_ctes(
+            timestamp_column=interpolate_parameters["timestamp_column"],
+            tagname_column=interpolate_parameters["tagname_column"],
+            status_column=interpolate_parameters["status_column"],
+            value_column=interpolate_parameters["value_column"],
+            start_date=interpolate_parameters["start_date"],
+            end_date=interpolate_parameters["end_date"],
+            time_zone=interpolate_parameters.get("time_zone", "+0000"),
+            time_interval_unit=interpolate_parameters["time_interval_unit"],
+            source=interpolate_parameters["source"],
+            business_unit=interpolate_parameters["business_unit"],
+            asset=interpolate_parameters["asset"],
+            data_security_level=interpolate_parameters["data_security_level"],
+            data_type=interpolate_parameters["data_type"],
+            tag_names=interpolate_parameters["tag_names"],
+            include_status=interpolate_parameters["include_status"],
+            include_bad_data=interpolate_parameters["include_bad_data"],
+            case_insensitivity_tag_search=interpolate_parameters[
+                "case_insensitivity_tag_search"
+            ],
+            window_length=linear_window_length,
+            step=step,
+            metadata_source=interpolate_parameters["metadata_source"],
+            metadata_tagname_column=interpolate_parameters["metadata_tagname_column"],
+            adaptive_search=adaptive_search,
+        )
+    else:
+        raw_query = _build_raw_query_for_interpolate(
+            sql_query_name="raw",
+            timestamp_column=interpolate_parameters["timestamp_column"],
+            tagname_column=interpolate_parameters["tagname_column"],
+            status_column=interpolate_parameters["status_column"],
+            value_column=interpolate_parameters["value_column"],
+            start_date=interpolate_parameters["start_date"],
+            end_date=interpolate_parameters["end_date"],
+            time_zone=interpolate_parameters.get("time_zone", "+0000"),
+            time_interval_unit=interpolate_parameters["time_interval_unit"],
+            deduplicate=True,
+            source=interpolate_parameters["source"],
+            business_unit=interpolate_parameters["business_unit"],
+            asset=interpolate_parameters["asset"],
+            data_security_level=interpolate_parameters["data_security_level"],
+            data_type=interpolate_parameters["data_type"],
+            tag_names=interpolate_parameters["tag_names"],
+            include_status=interpolate_parameters["include_status"],
+            include_bad_data=interpolate_parameters["include_bad_data"],
+            case_insensitivity_tag_search=interpolate_parameters[
+                "case_insensitivity_tag_search"
+            ],
+            sort=False,
+        )
 
     sql_query_list.append({"query_name": "raw", "sql_query": raw_query})
 
@@ -1229,6 +1534,7 @@ def _interpolation_query(parameters_dict: dict) -> str:
             "case_insensitivity_tag_search"
         ],
         display_uom=interpolate_parameters["display_uom"],
+        step=interpolate_parameters["step"],
     )
 
     sql_query_list.append(
@@ -1277,6 +1583,21 @@ def _interpolation_query(parameters_dict: dict) -> str:
         offset=interpolate_parameters["offset"],
         columns=columns,
         order_by_clause=order_by_clause,
+        additional_select_columns=(
+            [
+                "(SELECT COALESCE(MAX(BoundarySearchIncomplete), 0) FROM boundary_status) AS _InterpolateBoundarySearchIncomplete"
+            ]
+            if adaptive_search and not interpolate_parameters["to_json_resample"]
+            else None
+        ),
+        additional_json_field=(
+            (
+                "_InterpolateBoundarySearchIncomplete",
+                "(SELECT COALESCE(MAX(BoundarySearchIncomplete), 0) FROM boundary_status)",
+            )
+            if adaptive_search and interpolate_parameters["to_json_resample"]
+            else None
+        ),
     )
 
     sql_query_list.append({"query_name": "output", "sql_query": output_query})
@@ -1665,7 +1986,161 @@ def _latest_query(parameters_dict: dict) -> str:
     return sql_template.render(latest_parameters)
 
 
+def _build_compact_linear_twa_query(parameters_dict: dict) -> str:
+    tag_names = list(dict.fromkeys(parameters_dict["tag_names"]))
+    tag_name = tag_names[0]
+    timestamp_column = parameters_dict.get("timestamp_column", "EventTime")
+    tagname_column = parameters_dict.get("tagname_column", "TagName")
+    status_column = parameters_dict.get("status_column") or "Status"
+    value_column = parameters_dict.get("value_column", "Value")
+    time_zone = parameters_dict["time_zone"]
+    start_date = parameters_dict["start_date"]
+    end_date = parameters_dict["end_date"]
+    start_datetime = parameters_dict["start_datetime"]
+    end_datetime = parameters_dict["end_datetime"]
+    window_length = parameters_dict.get(
+        "_linear_window_length",
+        parameters_dict.get("linear_window_length", parameters_dict["window_length"]),
+    )
+    previous_window_length = parameters_dict.get(
+        "_linear_previous_window_length", window_length
+    )
+    next_window_length = parameters_dict.get(
+        "_linear_next_window_length", window_length
+    )
+
+    if parameters_dict.get("source"):
+        source_table = f"`{parameters_dict['source'].lower()}`"
+    else:
+        source_table = (
+            f"`{parameters_dict['business_unit'].lower()}`.`sensors`.`"
+            f"{parameters_dict['asset'].lower()}_{parameters_dict['data_security_level'].lower()}"
+            f"_events_{parameters_dict['data_type'].lower()}`"
+        )
+
+    include_status = parameters_dict.get("status_column", "Status") is not None
+    status_sql = f"`{status_column}`" if include_status else "'Good' AS `Status`"
+    bad_filter = ""
+    if include_status and not parameters_dict.get("include_bad_data", False):
+        bad_filter = f" AND `{status_column}` <> 'Bad'"
+
+    step = parameters_dict["step"]
+    case_insensitive = parameters_dict.get("case_insensitivity_tag_search", False)
+    selected_tag = tag_name.upper() if case_insensitive else tag_name
+    source_tag = (
+        f"UPPER(s.`{tagname_column}`)" if case_insensitive else f"s.`{tagname_column}`"
+    )
+    tag_filter = (
+        f"UPPER(s.`{tagname_column}`) = UPPER('{tag_name}')"
+        if case_insensitive
+        else f"s.`{tagname_column}` = '{tag_name}'"
+    )
+    tag_expression = f"'{selected_tag}'"
+    if len(tag_names) > 1:
+        selected_tags = list(
+            dict.fromkeys(tag.upper() if case_insensitive else tag for tag in tag_names)
+        )
+        quoted_tags = "', '".join(selected_tags)
+        tag_filter = f"{source_tag} IN ('{quoted_tags}')"
+        tag_expression = f"explode(array('{quoted_tags}'))"
+    metadata_cte = ""
+    step_value = "false"
+    step_join = ""
+    if step == "metadata":
+        metadata_source = parameters_dict.get("metadata_source")
+        metadata_table = (
+            metadata_source.lower()
+            if metadata_source
+            else (
+                f"`{parameters_dict['business_unit'].lower()}`.`sensors`.`"
+                f"{parameters_dict['asset'].lower()}_{parameters_dict['data_security_level'].lower()}_metadata`"
+            )
+        )
+        metadata_tagname_column = parameters_dict.get(
+            "metadata_tagname_column", "TagName"
+        )
+        metadata_filter = (
+            f"UPPER(m.`{metadata_tagname_column}`) = UPPER('{tag_name}')"
+            if case_insensitive
+            else f"m.`{metadata_tagname_column}` = '{tag_name}'"
+        )
+        if len(tag_names) > 1:
+            metadata_tag = (
+                f"UPPER(m.`{metadata_tagname_column}`)"
+                if case_insensitive
+                else f"m.`{metadata_tagname_column}`"
+            )
+            metadata_cte = (
+                f"metadata_modes AS (SELECT {metadata_tag} AS `{tagname_column}`, "
+                f"COALESCE(MAX(m.`Step`), false) AS Step FROM {metadata_table} m "
+                f"WHERE {metadata_tag} IN ('{quoted_tags}') GROUP BY {metadata_tag}), "
+            )
+            step_value = "COALESCE(m.Step, false)"
+            step_join = f" LEFT JOIN metadata_modes m ON f.`{tagname_column}` = m.`{tagname_column}`"
+        else:
+            metadata_cte = (
+                f"metadata_mode AS (SELECT COALESCE(MAX(m.`Step`), false) AS Step "
+                f"FROM {metadata_table} m WHERE {metadata_filter}), "
+            )
+            step_value = "(SELECT Step FROM metadata_mode)"
+
+    source_events_from = f"FROM {source_table} s WHERE {tag_filter}"
+    source_status = f"s.`{status_column}`" if include_status else "'Good' AS `Status`"
+    interval = f"{parameters_dict['time_interval_rate']} {parameters_dict['time_interval_unit']}"
+
+    compact_query = (
+        f"WITH {metadata_cte}source_events AS (SELECT DISTINCT {source_tag} AS `{tagname_column}`, "
+        f"from_utc_timestamp(date_trunc('millisecond', s.`{timestamp_column}`), '{time_zone}') AS `{timestamp_column}`, "
+        f"{source_status}, CAST(s.`{value_column}` AS DOUBLE) AS `{value_column}` "
+        f"{source_events_from} "
+        f"AND s.`{timestamp_column}` >= timestampadd(day, -{previous_window_length}, to_timestamp('{start_date}')) "
+        f"AND s.`{timestamp_column}` <= timestampadd(day, {next_window_length}, to_timestamp('{end_date}')){bad_filter.replace(f'`{status_column}`', f's.`{status_column}`')}), "
+        f"boundary_times AS (SELECT `{tagname_column}`, MAX(CASE WHEN `{timestamp_column}` < to_timestamp('{start_date}') THEN `{timestamp_column}` END) AS PreviousEventTime, "
+        f"MIN(CASE WHEN `{timestamp_column}` > to_timestamp('{end_date}') THEN `{timestamp_column}` END) AS NextEventTime FROM source_events GROUP BY `{tagname_column}`), "
+        f"raw_events AS (SELECT `{tagname_column}`, `{timestamp_column}`, `{status_column}`, `{value_column}` FROM source_events), "
+        f"date_array AS (SELECT explode(array_union(sequence(from_utc_timestamp(to_timestamp('{start_date}'), '{time_zone}'), from_utc_timestamp(to_timestamp('{end_date}'), '{time_zone}'), INTERVAL '{interval}'), array(from_utc_timestamp(to_timestamp('{end_date}'), '{time_zone}')))) AS `{timestamp_column}`, {tag_expression} AS `{tagname_column}`), "
+        f"boundary_events AS (SELECT `{tagname_column}`, `{timestamp_column}`, first(`{status_column}`, true) AS `{status_column}`, first(`{value_column}`, true) AS `{value_column}`, max(is_boundary) AS is_boundary FROM (SELECT `{tagname_column}`, `{timestamp_column}`, `{status_column}`, `{value_column}`, false AS is_boundary FROM raw_events UNION ALL SELECT `{tagname_column}`, `{timestamp_column}`, CAST(NULL AS STRING) AS `{status_column}`, CAST(NULL AS DOUBLE) AS `{value_column}`, true AS is_boundary FROM date_array) timeline GROUP BY `{tagname_column}`, `{timestamp_column}`), "
+        f"fill_status AS (SELECT *, last_value(CASE WHEN is_boundary THEN `{timestamp_column}` END, true) OVER (PARTITION BY `{tagname_column}` ORDER BY `{timestamp_column}` ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS window_start, last_value(`{status_column}`, true) OVER (PARTITION BY `{tagname_column}` ORDER BY `{timestamp_column}` ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS `Fill_{status_column}`, CASE WHEN last_value(`{status_column}`, true) OVER (PARTITION BY `{tagname_column}` ORDER BY `{timestamp_column}` ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) <> 'Bad' THEN `{value_column}` ELSE null END AS `Good_{value_column}` FROM boundary_events), "
+        f"fill_value AS (SELECT *, last_value(`Good_{value_column}`, true) OVER (PARTITION BY `{tagname_column}` ORDER BY `{timestamp_column}` ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS `Fill_{value_column}` FROM fill_status), "
+        f"fill_step AS (SELECT f.*, {step_value} AS Step FROM fill_value f{step_join}), "
+        f"event_bounds AS (SELECT *, last_value(CASE WHEN `Good_{value_column}` IS NOT NULL THEN struct(`{timestamp_column}` AS EventTime, `Good_{value_column}` AS Value) END, true) OVER (PARTITION BY `{tagname_column}` ORDER BY `{timestamp_column}` ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS Previous_Event, last_value(CASE WHEN `Good_{value_column}` IS NOT NULL THEN struct(`{timestamp_column}` AS EventTime, `Good_{value_column}` AS Value) END, true) OVER (PARTITION BY `{tagname_column}` ORDER BY `{timestamp_column}` DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS Next_Event FROM fill_step), "
+        f"interpolate AS (SELECT f.*, CASE WHEN f.Step = false AND f.`{status_column}` IS NULL AND f.`{value_column}` IS NULL THEN f.Previous_Event.EventTime ELSE NULL END AS `Previous_{timestamp_column}`, CASE WHEN f.Step = false AND f.`{status_column}` IS NULL AND f.`{value_column}` IS NULL THEN f.Previous_Event.Value ELSE NULL END AS `Previous_Fill_{value_column}`, lead(f.`{timestamp_column}`) OVER (PARTITION BY f.`{tagname_column}` ORDER BY f.`{timestamp_column}`) AS `Next_{timestamp_column}`, CASE WHEN f.Step = false AND f.`{status_column}` IS NULL AND f.`{value_column}` IS NULL THEN f.Next_Event.Value ELSE NULL END AS `Next_Fill_{value_column}`, CASE WHEN f.Step = false AND f.`{status_column}` IS NULL AND f.`{value_column}` IS NULL THEN f.Previous_Event.Value + ((f.Next_Event.Value - f.Previous_Event.Value) * ((CAST(f.`{timestamp_column}` AS DOUBLE) - CAST(f.Previous_Event.EventTime AS DOUBLE)) / (CAST(f.Next_Event.EventTime AS DOUBLE) - CAST(f.Previous_Event.EventTime AS DOUBLE)))) ELSE NULL END AS `Interpolated_{value_column}`, coalesce(CASE WHEN f.Step = false AND f.`{status_column}` IS NULL AND f.`{value_column}` IS NULL THEN f.Previous_Event.Value + ((f.Next_Event.Value - f.Previous_Event.Value) * ((CAST(f.`{timestamp_column}` AS DOUBLE) - CAST(f.Previous_Event.EventTime AS DOUBLE)) / (CAST(f.Next_Event.EventTime AS DOUBLE) - CAST(f.Previous_Event.EventTime AS DOUBLE)))) ELSE NULL END, f.`Fill_{value_column}`) AS `Event_{value_column}` FROM event_bounds f), "
+        f"twa_calculations AS (SELECT *, lead(`Fill_{status_column}`) OVER (PARTITION BY `{tagname_column}` ORDER BY `{timestamp_column}`) AS `Next_{status_column}`, CASE WHEN `Fill_{status_column}` <> 'Bad' THEN lead(`Event_{value_column}`) OVER (PARTITION BY `{tagname_column}` ORDER BY `{timestamp_column}`) ELSE 0 END AS `Next_{value_column}`, CASE WHEN `Fill_{status_column}` <> 'Bad' AND lead(`{timestamp_column}`) OVER (PARTITION BY `{tagname_column}` ORDER BY `{timestamp_column}`) IS NOT NULL THEN ((cast(lead(`{timestamp_column}`) OVER (PARTITION BY `{tagname_column}` ORDER BY `{timestamp_column}`) AS double) - cast(`{timestamp_column}` AS double))/60) ELSE 0 END AS good_minutes FROM interpolate), "
+        f"twa AS (SELECT `{tagname_column}`, `window_start` AS `{timestamp_column}`, sum(CASE WHEN Step THEN `Event_{value_column}` * good_minutes ELSE ((`Event_{value_column}` + `Next_{value_column}`)*0.5)*good_minutes END)/sum(good_minutes) AS `{value_column}` FROM twa_calculations WHERE `window_start` IS NOT NULL AND `window_start` < from_utc_timestamp(to_timestamp('{end_date}'), '{time_zone}') GROUP BY `{tagname_column}`, `window_start`), "
+        f"project AS (SELECT * FROM twa WHERE `{timestamp_column}` >= to_timestamp('{start_datetime}') AND `{timestamp_column}` <= to_timestamp('{end_datetime}')) "
+    )
+
+    if parameters_dict.get("to_json", False):
+        compact_query += "SELECT to_json(struct(*), map('timestampFormat', 'yyyy-MM-dd\\'T\\'HH:mm:ss.SSSSSSSSSXXX')) AS Value FROM project"
+    else:
+        compact_query += "SELECT * FROM project"
+    compact_query += f" ORDER BY `{tagname_column}`, `{timestamp_column}`"
+    if parameters_dict.get("limit") is not None:
+        compact_query += f" LIMIT {parameters_dict['limit']}"
+    if parameters_dict.get("offset") is not None:
+        compact_query += f" OFFSET {parameters_dict['offset']}"
+    return compact_query
+
+
 def _time_weighted_average_query(parameters_dict: dict) -> str:
+    if (
+        len(parameters_dict.get("tag_names", [])) >= 1
+        and parameters_dict.get("step") in ("false", "metadata")
+        and not parameters_dict.get("pivot", False)
+        and not parameters_dict.get("display_uom", False)
+        and not (
+            parameters_dict.get("step") == "metadata"
+            and not parameters_dict.get("step_was_provided", False)
+        )
+    ):
+        parameters_dict["start_datetime"] = datetime.strptime(
+            parameters_dict["start_date"], TIMESTAMP_FORMAT
+        ).strftime("%Y-%m-%dT%H:%M:%S")
+        parameters_dict["end_datetime"] = datetime.strptime(
+            parameters_dict["end_date"], TIMESTAMP_FORMAT
+        ).strftime("%Y-%m-%dT%H:%M:%S")
+        return _build_compact_linear_twa_query(parameters_dict)
+
     parameters_dict["start_datetime"] = datetime.strptime(
         parameters_dict["start_date"], TIMESTAMP_FORMAT
     ).strftime("%Y-%m-%dT%H:%M:%S")
@@ -1674,24 +2149,80 @@ def _time_weighted_average_query(parameters_dict: dict) -> str:
     ).strftime("%Y-%m-%dT%H:%M:%S")
 
     time_weighted_average_query = (
-        'WITH raw_events AS (SELECT DISTINCT `{{ tagname_column }}`, from_utc_timestamp(date_trunc("millisecond",`{{ timestamp_column }}`), "{{ time_zone }}") AS `{{ timestamp_column }}`, {% if include_status is defined and include_status == true %} `{{ status_column }}`, {% else %} \'Good\' AS `Status`, {% endif %} `{{ value_column }}` FROM '
+        "{% if step == 'false' %}"
+        'WITH source_events AS (SELECT DISTINCT `{{ tagname_column }}`, `{{ timestamp_column }}` AS _TwaSourceTime, from_utc_timestamp(date_trunc("millisecond",`{{ timestamp_column }}`), "{{ time_zone }}") AS `{{ timestamp_column }}`, {% if include_status is defined and include_status == true %} `{{ status_column }}`, {% else %} \'Good\' AS `Status`, {% endif %} CAST(`{{ value_column }}` AS DOUBLE) AS `{{ value_column }}` FROM '
+        "{% if source is defined and source is not none %}`{{ source|lower }}` {% else %}`{{ business_unit|lower }}`.`sensors`.`{{ asset|lower }}_{{ data_security_level|lower }}_events_{{ data_type|lower }}` {% endif %}"
+        "{% if case_insensitivity_tag_search is defined and case_insensitivity_tag_search == true %}"
+        "WHERE UPPER(`{{ tagname_column }}`) IN ('{{ tag_names | join('\\', \\'') | upper }}') "
+        "{% else %}"
+        "WHERE `{{ tagname_column }}` IN ('{{ tag_names | join('\\', \\'') }}') "
+        "{% endif %}"
+        'AND `{{ timestamp_column }}` >= timestampadd(day, -{{ linear_window_length }}, to_timestamp("{{ start_date }}")) AND `{{ timestamp_column }}` <= timestampadd(day, {{ linear_window_length }}, to_timestamp("{{ end_date }}")) '
+        "{% if include_status is defined and include_status == true and include_bad_data is defined and include_bad_data == false %} AND `{{ status_column }}` <> 'Bad' {% endif %}), "
+        'boundary_times AS (SELECT `{{ tagname_column }}`, max(CASE WHEN _TwaSourceTime < to_timestamp("{{ start_date }}") THEN _TwaSourceTime END) AS PreviousEventTime, min(CASE WHEN _TwaSourceTime > to_timestamp("{{ end_date }}") THEN _TwaSourceTime END) AS NextEventTime '
+        "{% if adaptive_linear_search %}, max(CASE WHEN _TwaSourceTime <= to_timestamp(\"{{ start_date }}\") AND `{{ status_column }}` <> 'Bad' AND `{{ value_column }}` IS NOT NULL THEN 1 ELSE 0 END) AS HasPrevious, max(CASE WHEN _TwaSourceTime >= to_timestamp(\"{{ end_date }}\") AND `{{ status_column }}` <> 'Bad' AND `{{ value_column }}` IS NOT NULL THEN 1 ELSE 0 END) AS HasNext {% endif %} "
+        "FROM source_events GROUP BY `{{ tagname_column }}`), "
+        'raw_events AS (SELECT DISTINCT events.`{{ tagname_column }}`, events.`{{ timestamp_column }}`, events.`{{ status_column }}`, events.`{{ value_column }}` FROM source_events events LEFT JOIN boundary_times bounds ON events.`{{ tagname_column }}` = bounds.`{{ tagname_column }}` WHERE (events._TwaSourceTime >= timestampadd(day, -{{ linear_window_length }}, to_timestamp("{{ start_date }}")) AND events._TwaSourceTime <= timestampadd(day, {{ linear_window_length }}, to_timestamp("{{ end_date }}"))) OR events._TwaSourceTime = bounds.PreviousEventTime OR events._TwaSourceTime = bounds.NextEventTime) '
+        "{% elif step == 'metadata' and step_was_provided %}"
+        "WITH metadata_modes AS (SELECT requested.`{{ tagname_column }}`, IFNULL(m.Step, false) AS Step FROM (SELECT explode(array('"
+        "{{ tag_names | join('\\', \\'') }}"
+        "')) AS `{{ tagname_column }}`) requested LEFT JOIN "
+        "{% if metadata_source is defined and metadata_source is not none %}"
+        "{{ metadata_source|lower }} m ON requested.`{{ tagname_column }}` = m.`{{ metadata_tagname_column }}`), "
+        "{% else %}"
+        "`{{ business_unit|lower }}`.`sensors`.`{{ asset|lower }}_{{ data_security_level|lower }}_metadata` m ON requested.`{{ tagname_column }}` = m.`{{ metadata_tagname_column }}`), "
+        "{% endif %}"
+        'source_events AS (SELECT DISTINCT `{{ tagname_column }}`, `{{ timestamp_column }}` AS _TwaSourceTime, from_utc_timestamp(date_trunc("millisecond",`{{ timestamp_column }}`), "{{ time_zone }}") AS `{{ timestamp_column }}`, {% if include_status is defined and include_status == true %} `{{ status_column }}`, {% else %} \'Good\' AS `Status`, {% endif %} CAST(`{{ value_column }}` AS DOUBLE) AS `{{ value_column }}` FROM {% if source is defined and source is not none %}`{{ source|lower }}`{% else %}`{{ business_unit|lower }}`.`sensors`.`{{ asset|lower }}_{{ data_security_level|lower }}_events_{{ data_type|lower }}`{% endif %} '
+        "{% if case_insensitivity_tag_search is defined and case_insensitivity_tag_search == true %}WHERE UPPER(`{{ tagname_column }}`) IN ('{{ tag_names | join(\"', '\") | upper }}') AND UPPER(`{{ tagname_column }}`) IN (SELECT UPPER(`{{ tagname_column }}`) FROM metadata_modes WHERE Step = false) {% else %}WHERE `{{ tagname_column }}` IN ('{{ tag_names | join(\"', '\") }}') AND `{{ tagname_column }}` IN (SELECT `{{ tagname_column }}` FROM metadata_modes WHERE Step = false) {% endif %}"
+        'AND `{{ timestamp_column }}` >= timestampadd(day, -{{ linear_window_length }}, to_timestamp("{{ start_date }}")) AND `{{ timestamp_column }}` <= timestampadd(day, {{ linear_window_length }}, to_timestamp("{{ end_date }}")) '
+        "{% if include_status is defined and include_status == true and include_bad_data is defined and include_bad_data == false %} AND `{{ status_column }}` <> 'Bad' {% endif %}), "
+        'boundary_times AS (SELECT `{{ tagname_column }}`, max(CASE WHEN _TwaSourceTime < to_timestamp("{{ start_date }}") THEN _TwaSourceTime END) AS PreviousEventTime, min(CASE WHEN _TwaSourceTime > to_timestamp("{{ end_date }}") THEN _TwaSourceTime END) AS NextEventTime '
+        "{% if adaptive_linear_search %}, max(CASE WHEN _TwaSourceTime <= to_timestamp(\"{{ start_date }}\") AND `{{ status_column }}` <> 'Bad' AND `{{ value_column }}` IS NOT NULL THEN 1 ELSE 0 END) AS HasPrevious, max(CASE WHEN _TwaSourceTime >= to_timestamp(\"{{ end_date }}\") AND `{{ status_column }}` <> 'Bad' AND `{{ value_column }}` IS NOT NULL THEN 1 ELSE 0 END) AS HasNext {% endif %} "
+        "FROM source_events GROUP BY `{{ tagname_column }}`), "
+        'linear_raw_events AS (SELECT DISTINCT events.`{{ tagname_column }}`, events.`{{ timestamp_column }}`, events.`{{ status_column }}`, events.`{{ value_column }}` FROM source_events events LEFT JOIN boundary_times bounds ON events.`{{ tagname_column }}` = bounds.`{{ tagname_column }}` WHERE (events._TwaSourceTime >= timestampadd(day, -{{ linear_window_length }}, to_timestamp("{{ start_date }}")) AND events._TwaSourceTime <= timestampadd(day, {{ linear_window_length }}, to_timestamp("{{ end_date }}"))) OR events._TwaSourceTime = bounds.PreviousEventTime OR events._TwaSourceTime = bounds.NextEventTime), '
+        'step_raw_events AS (SELECT DISTINCT `{{ tagname_column }}`, from_utc_timestamp(date_trunc("millisecond",`{{ timestamp_column }}`), "{{ time_zone }}") AS `{{ timestamp_column }}`, {% if include_status is defined and include_status == true %} `{{ status_column }}`, {% else %} \'Good\' AS `Status`, {% endif %} CAST(`{{ value_column }}` AS DOUBLE) AS `{{ value_column }}` FROM {% if source is defined and source is not none %}`{{ source|lower }}`{% else %}`{{ business_unit|lower }}`.`sensors`.`{{ asset|lower }}_{{ data_security_level|lower }}_events_{{ data_type|lower }}`{% endif %} '
+        "{% if case_insensitivity_tag_search is defined and case_insensitivity_tag_search == true %}"
+        'WHERE `{{ timestamp_column }}` >= timestampadd(day, -{{ window_length }}, to_timestamp("{{ start_date }}")) AND `{{ timestamp_column }}` <= timestampadd(day, {{ window_length }}, to_timestamp("{{ end_date }}")) AND UPPER(`{{ tagname_column }}`) IN (\'{{ tag_names | join("\', \'") | upper }}\') AND UPPER(`{{ tagname_column }}`) IN (SELECT UPPER(`{{ tagname_column }}`) FROM metadata_modes WHERE Step = true) '
+        "{% else %}"
+        'WHERE `{{ timestamp_column }}` >= timestampadd(day, -{{ window_length }}, to_timestamp("{{ start_date }}")) AND `{{ timestamp_column }}` <= timestampadd(day, {{ window_length }}, to_timestamp("{{ end_date }}")) AND `{{ tagname_column }}` IN (\'{{ tag_names | join("\', \'") }}\') AND `{{ tagname_column }}` IN (SELECT `{{ tagname_column }}` FROM metadata_modes WHERE Step = true) '
+        "{% endif %}"
+        "{% if include_status is defined and include_status == true and include_bad_data is defined and include_bad_data == false %} AND `{{ status_column }}` <> 'Bad' {% endif %}), "
+        "raw_events AS (SELECT * FROM linear_raw_events UNION ALL SELECT * FROM step_raw_events) "
+        "{% else %}"
+        'WITH raw_events AS (SELECT DISTINCT `{{ tagname_column }}`, from_utc_timestamp(date_trunc("millisecond",`{{ timestamp_column }}`), "{{ time_zone }}") AS `{{ timestamp_column }}`, {% if include_status is defined and include_status == true %} `{{ status_column }}`, {% else %} \'Good\' AS `Status`, {% endif %} CAST(`{{ value_column }}` AS DOUBLE) AS `{{ value_column }}` FROM '
         "{% if source is defined and source is not none %}"
         "`{{ source|lower }}` "
         "{% else %}"
         "`{{ business_unit|lower }}`.`sensors`.`{{ asset|lower }}_{{ data_security_level|lower }}_events_{{ data_type|lower }}` "
         "{% endif %}"
         "{% if case_insensitivity_tag_search is defined and case_insensitivity_tag_search == true %}"
-        "WHERE to_date(`{{ timestamp_column }}`) BETWEEN date_sub(to_date(to_timestamp(\"{{ start_date }}\")), {{ window_length }}) AND date_add(to_date(to_timestamp(\"{{ end_date }}\")), {{ window_length }}) AND UPPER(`{{ tagname_column }}`) IN ('{{ tag_names | join('\\', \\'') | upper }}')  "
+        "WHERE `{{ timestamp_column }}` >= timestampadd(day, -{{ window_length }}, date_trunc('day', to_timestamp(\"{{ start_date }}\"))) AND `{{ timestamp_column }}` < timestampadd(day, {{ window_length + 1 }}, date_trunc('day', to_timestamp(\"{{ end_date }}\"))) AND UPPER(`{{ tagname_column }}`) IN ('{{ tag_names | join('\\', \\'') | upper }}')  "
         "{% else %}"
-        "WHERE to_date(`{{ timestamp_column }}`) BETWEEN date_sub(to_date(to_timestamp(\"{{ start_date }}\")), {{ window_length }}) AND date_add(to_date(to_timestamp(\"{{ end_date }}\")), {{ window_length }}) AND `{{ tagname_column }}` IN ('{{ tag_names | join('\\', \\'') }}') "
+        "WHERE `{{ timestamp_column }}` >= timestampadd(day, -{{ window_length }}, date_trunc('day', to_timestamp(\"{{ start_date }}\"))) AND `{{ timestamp_column }}` < timestampadd(day, {{ window_length + 1 }}, date_trunc('day', to_timestamp(\"{{ end_date }}\"))) AND `{{ tagname_column }}` IN ('{{ tag_names | join('\\', \\'') }}') "
         "{% endif %}"
         "{% if include_status is defined and include_status == true and include_bad_data is defined and include_bad_data == false %} AND `{{ status_column }}` <> 'Bad' {% endif %}) "
-        "{% if case_insensitivity_tag_search is defined and case_insensitivity_tag_search == true %}"
-        ',date_array AS (SELECT DISTINCT explode(sequence(from_utc_timestamp(to_timestamp("{{ start_date }}"), "{{ time_zone }}"), from_utc_timestamp(to_timestamp("{{ end_date }}"), "{{ time_zone }}"), INTERVAL \'{{ time_interval_rate + \' \' + time_interval_unit }}\')) AS `{{ timestamp_column }}`, explode(array(`{{ tagname_column }}`)) AS `{{ tagname_column }}` FROM raw_events) '
-        "{% else %}"
-        ",date_array AS (SELECT explode(sequence(from_utc_timestamp(to_timestamp(\"{{ start_date }}\"), \"{{ time_zone }}\"), from_utc_timestamp(to_timestamp(\"{{ end_date }}\"), \"{{ time_zone }}\"), INTERVAL '{{ time_interval_rate + ' ' + time_interval_unit }}')) AS `{{ timestamp_column }}`, explode(array('{{ tag_names | join('\\', \\'') }}')) AS `{{ tagname_column }}`) "
         "{% endif %}"
+        "{% if adaptive_linear_search %}"
+        ",boundary_status AS (SELECT `{{ tagname_column }}`, CASE WHEN HasPrevious = 1 AND HasNext = 1 THEN 0 ELSE 1 END AS BoundarySearchIncomplete FROM boundary_times) "
+        "{% endif %}"
+        "{% if case_insensitivity_tag_search is defined and case_insensitivity_tag_search == true %}"
+        "{% if adaptive_linear_search %}"
+        ",requested_twa_tags AS (SELECT explode(array('{{ tag_names | join(\"','\") }}')) AS `{{ tagname_column }}`) "
+        ',date_array_base AS (SELECT DISTINCT explode(sequence(from_utc_timestamp(to_timestamp("{{ start_date }}"), "{{ time_zone }}"), from_utc_timestamp(to_timestamp("{{ end_date }}"), "{{ time_zone }}"), INTERVAL \'{{ time_interval_rate + \' \' + time_interval_unit }}\')) AS `{{ timestamp_column }}`, explode(array(raw_tags.`{{ tagname_column }}`)) AS `{{ tagname_column }}` FROM raw_events raw_tags UNION ALL SELECT explode(sequence(from_utc_timestamp(to_timestamp("{{ start_date }}"), "{{ time_zone }}"), from_utc_timestamp(to_timestamp("{{ end_date }}"), "{{ time_zone }}"), INTERVAL \'{{ time_interval_rate + \' \' + time_interval_unit }}\')) AS `{{ timestamp_column }}`, explode(array(requested.`{{ tagname_column }}`)) AS `{{ tagname_column }}` FROM requested_twa_tags requested WHERE NOT EXISTS (SELECT 1 FROM raw_events found WHERE UPPER(found.`{{ tagname_column }}`) = UPPER(requested.`{{ tagname_column }}`))) '
+        "{% else %}"
+        ',date_array_base AS (SELECT DISTINCT explode(sequence(from_utc_timestamp(to_timestamp("{{ start_date }}"), "{{ time_zone }}"), from_utc_timestamp(to_timestamp("{{ end_date }}"), "{{ time_zone }}"), INTERVAL \'{{ time_interval_rate + \' \' + time_interval_unit }}\')) AS `{{ timestamp_column }}`, explode(array(`{{ tagname_column }}`)) AS `{{ tagname_column }}` FROM raw_events) '
+        "{% endif %}"
+        "{% else %}"
+        ",date_array_base AS (SELECT explode(sequence(from_utc_timestamp(to_timestamp(\"{{ start_date }}\"), \"{{ time_zone }}\"), from_utc_timestamp(to_timestamp(\"{{ end_date }}\"), \"{{ time_zone }}\"), INTERVAL '{{ time_interval_rate + ' ' + time_interval_unit }}')) AS `{{ timestamp_column }}`, explode(array('{{ tag_names | join('\\', \\'') }}')) AS `{{ tagname_column }}`) "
+        "{% endif %}"
+        ',date_array AS (SELECT * FROM date_array_base UNION SELECT from_utc_timestamp(to_timestamp("{{ end_date }}"), "{{ time_zone }}") AS `{{ timestamp_column }}`, `{{ tagname_column }}` FROM date_array_base) '
+        "{% if step == 'false' or (step == 'metadata' and step_was_provided) %}"
+        ",boundary_events AS (SELECT a.`{{ tagname_column }}` AS `{{ tagname_column }}`, a.`{{ timestamp_column }}` AS `{{ timestamp_column }}`, b.`{{ status_column }}`, b.`{{ value_column }}` FROM date_array a LEFT JOIN raw_events b ON a.`{{ timestamp_column }}` = b.`{{ timestamp_column }}` AND a.`{{ tagname_column }}` = b.`{{ tagname_column }}` "
+        "UNION ALL SELECT b.`{{ tagname_column }}`, b.`{{ timestamp_column }}`, b.`{{ status_column }}`, b.`{{ value_column }}` FROM raw_events b LEFT ANTI JOIN date_array a ON a.`{{ timestamp_column }}` = b.`{{ timestamp_column }}` AND a.`{{ tagname_column }}` = b.`{{ tagname_column }}` "
+        ") "
+        "{% else %}"
         ",boundary_events AS (SELECT coalesce(a.`{{ tagname_column }}`, b.`{{ tagname_column }}`) AS `{{ tagname_column }}`, coalesce(a.`{{ timestamp_column }}`, b.`{{ timestamp_column }}`) AS `{{ timestamp_column }}`, b.`{{ status_column }}`, b.`{{ value_column }}` FROM date_array a FULL OUTER JOIN raw_events b ON a.`{{ timestamp_column }}` = b.`{{ timestamp_column }}` AND a.`{{ tagname_column }}` = b.`{{ tagname_column }}`) "
+        "{% endif %}"
         ",window_buckets AS (SELECT `{{ timestamp_column }}` AS window_start, LEAD(`{{ timestamp_column }}`) OVER (ORDER BY `{{ timestamp_column }}`) AS window_end FROM (SELECT distinct `{{ timestamp_column }}` FROM date_array) ) "
         ",window_events AS (SELECT /*+ RANGE_JOIN(b, {{ range_join_seconds }} ) */ b.`{{ tagname_column }}`, b.`{{ timestamp_column }}`, a.window_start AS `Window{{ timestamp_column }}`, b.`{{ status_column }}`, b.`{{ value_column }}` FROM boundary_events b LEFT OUTER JOIN window_buckets a ON a.window_start <= b.`{{ timestamp_column }}` AND a.window_end > b.`{{ timestamp_column }}`) "
         ',fill_status AS (SELECT *, last_value(`{{ status_column }}`, true) OVER (PARTITION BY `{{ tagname_column }}` ORDER BY `{{ timestamp_column }}` ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS `Fill_{{ status_column }}`, CASE WHEN `Fill_{{ status_column }}` <> "Bad" THEN `{{ value_column }}` ELSE null END AS `Good_{{ value_column }}` FROM window_events) '
@@ -1714,15 +2245,29 @@ def _time_weighted_average_query(parameters_dict: dict) -> str:
         "{% else %}"
         ",fill_step AS (SELECT *, {{ step }} AS Step FROM fill_value) "
         "{% endif %}"
+        "{% if step == 'false' or (step == 'metadata' and step_was_provided) %}"
+        ",event_bounds AS (SELECT `{{ tagname_column }}`, `{{ timestamp_column }}`, last_value(CASE WHEN `Good_{{ value_column }}` IS NOT NULL THEN struct(`{{ timestamp_column }}` AS EventTime, `Good_{{ value_column }}` AS Value) END, true) OVER (PARTITION BY `{{ tagname_column }}` ORDER BY `{{ timestamp_column }}` ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS Previous_Event, last_value(CASE WHEN `Good_{{ value_column }}` IS NOT NULL THEN struct(`{{ timestamp_column }}` AS EventTime, `Good_{{ value_column }}` AS Value) END, true) OVER (PARTITION BY `{{ tagname_column }}` ORDER BY `{{ timestamp_column }}` DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS Next_Event FROM fill_step WHERE Step = false) "
+        ",interpolate AS (SELECT f.*, CASE WHEN f.`Step` = false AND f.`{{ status_column }}` IS NULL AND f.`{{ value_column }}` IS NULL THEN b.Previous_Event.EventTime ELSE NULL END AS `Previous_{{ timestamp_column }}`, CASE WHEN f.`Step` = false AND f.`{{ status_column }}` IS NULL AND f.`{{ value_column }}` IS NULL THEN b.Previous_Event.Value ELSE NULL END AS `Previous_Fill_{{ value_column }}`, "
+        "lead(f.`{{ timestamp_column }}`) OVER (PARTITION BY f.`{{ tagname_column }}` ORDER BY f.`{{ timestamp_column }}`) AS `Next_{{ timestamp_column }}`, CASE WHEN f.`Step` = false AND f.`{{ status_column }}` IS NULL AND f.`{{ value_column }}` IS NULL THEN b.Next_Event.Value ELSE NULL END AS `Next_Fill_{{ value_column }}`, CASE WHEN f.`Step` = false AND f.`{{ status_column }}` IS NULL AND f.`{{ value_column }}` IS NULL THEN b.Previous_Event.Value + ((b.Next_Event.Value - b.Previous_Event.Value) * ((CAST(f.`{{ timestamp_column }}` AS DOUBLE) - CAST(b.Previous_Event.EventTime AS DOUBLE)) / (CAST(b.Next_Event.EventTime AS DOUBLE) - CAST(b.Previous_Event.EventTime AS DOUBLE)))) ELSE NULL END AS `Interpolated_{{ value_column }}`, coalesce(`Interpolated_{{ value_column }}`, f.`Fill_{{ value_column }}`) AS `Event_{{ value_column }}` FROM fill_step f LEFT JOIN event_bounds b ON f.`{{ tagname_column }}` = b.`{{ tagname_column }}` AND f.`{{ timestamp_column }}` = b.`{{ timestamp_column }}`)"
+        "{% else %}"
         ",interpolate AS (SELECT *, CASE WHEN `Step` = false AND `{{ status_column }}` IS NULL AND `{{ value_column }}` IS NULL THEN lag(`{{ timestamp_column }}`) OVER ( PARTITION BY `{{ tagname_column }}` ORDER BY `{{ timestamp_column }}` ) ELSE NULL END AS `Previous_{{ timestamp_column }}`, CASE WHEN `Step` = false AND `{{ status_column }}` IS NULL AND `{{ value_column }}` IS NULL THEN lag(`Fill_{{ value_column }}`) OVER ( PARTITION BY `{{ tagname_column }}` ORDER BY `{{ timestamp_column }}` ) ELSE NULL END AS `Previous_Fill_{{ value_column }}`, "
-        "lead(`{{ timestamp_column }}`) OVER ( PARTITION BY `{{ tagname_column }}` ORDER BY `{{ timestamp_column }}` ) AS `Next_{{ timestamp_column }}`, CASE WHEN `Step` = false AND `{{ status_column }}` IS NULL AND `{{ value_column }}` IS NULL THEN lead(`Fill_{{ value_column }}`) OVER ( PARTITION BY `{{ tagname_column }}` ORDER BY `{{ timestamp_column }}` ) ELSE NULL END AS `Next_Fill_{{ value_column }}`, CASE WHEN `Step` = false AND `{{ status_column }}` IS NULL AND `{{ value_column }}` IS NULL THEN `Previous_Fill_{{ value_column }}` + ( (`Next_Fill_{{ value_column }}` - `Previous_Fill_{{ value_column }}`) * ( ( unix_timestamp(`{{ timestamp_column }}`) - unix_timestamp(`Previous_{{ timestamp_column }}`) ) / ( unix_timestamp(`Next_{{ timestamp_column }}`) - unix_timestamp(`Previous_{{ timestamp_column }}`) ) ) ) ELSE NULL END AS `Interpolated_{{ value_column }}`, coalesce(`Interpolated_{{ value_column }}`, `Fill_{{ value_column }}`) as `Event_{{ value_column }}` FROM fill_step )"
+        "lead(`{{ timestamp_column }}`) OVER ( PARTITION BY `{{ tagname_column }}` ORDER BY `{{ timestamp_column }}` ) AS `Next_{{ timestamp_column }}`, CASE WHEN `Step` = false AND `{{ status_column }}` IS NULL AND `{{ value_column }}` IS NULL THEN lead(`Fill_{{ value_column }}`) OVER ( PARTITION BY `{{ tagname_column }}` ORDER BY `{{ timestamp_column }}` ) ELSE NULL END AS `Next_Fill_{{ value_column }}`, CASE WHEN `Step` = false AND `{{ status_column }}` IS NULL AND `{{ value_column }}` IS NULL THEN `Previous_Fill_{{ value_column }}` + ( (`Next_Fill_{{ value_column }}` - `Previous_Fill_{{ value_column }}`) * ( ( CAST(`{{ timestamp_column }}` AS DOUBLE) - CAST(`Previous_{{ timestamp_column }}` AS DOUBLE) ) / ( CAST(`Next_{{ timestamp_column }}` AS DOUBLE) - CAST(`Previous_{{ timestamp_column }}` AS DOUBLE) ) ) ) ELSE NULL END AS `Interpolated_{{ value_column }}`, coalesce(`Interpolated_{{ value_column }}`, `Fill_{{ value_column }}`) as `Event_{{ value_column }}` FROM fill_step )"
+        "{% endif %}"
         ",twa_calculations AS (SELECT `{{ tagname_column }}`, `{{ timestamp_column }}`, `Window{{ timestamp_column }}`, `Step`, `{{ status_column }}`, `{{ value_column }}`, `Previous_{{ timestamp_column }}`, `Previous_Fill_{{ value_column }}`, `Next_{{ timestamp_column }}`, `Next_Fill_{{ value_column }}`, `Interpolated_{{ value_column }}`, `Fill_{{ status_column }}`, `Fill_{{ value_column }}`, `Event_{{ value_column }}`, lead(`Fill_{{ status_column }}`) OVER (PARTITION BY `{{ tagname_column }}` ORDER BY `{{ timestamp_column }}`) AS `Next_{{ status_column }}` "
         ', CASE WHEN `Next_{{ status_column }}` <> "Bad" OR (`Fill_{{ status_column }}` <> "Bad" AND `Next_{{ status_column }}` = "Bad") THEN lead(`Event_{{ value_column }}`) OVER (PARTITION BY `{{ tagname_column }}` ORDER BY `{{ timestamp_column }}`) ELSE `{{ value_column }}` END AS `Next_{{ value_column }}_For_{{ status_column }}` '
         ', CASE WHEN `Fill_{{ status_column }}` <> "Bad" THEN `Next_{{ value_column }}_For_{{ status_column }}` ELSE 0 END AS `Next_{{ value_column }}` '
-        ', CASE WHEN `Fill_{{ status_column }}` <> "Bad" AND `Next_{{ status_column }}` <> "Bad" THEN ((cast(`Next_{{ timestamp_column }}` AS double) - cast(`{{ timestamp_column }}` AS double)) / 60) WHEN `Fill_{{ status_column }}` <> "Bad" AND `Next_{{ status_column }}` = "Bad" THEN ((cast(`Next_{{ timestamp_column }}` AS integer) - cast(`{{ timestamp_column }}` AS double)) / 60) ELSE 0 END AS good_minutes '
+        ', CASE WHEN `Fill_{{ status_column }}` <> "Bad" AND `Next_{{ status_column }}` <> "Bad" THEN ((cast(`Next_{{ timestamp_column }}` AS double) - cast(`{{ timestamp_column }}` AS double)) / 60) WHEN `Fill_{{ status_column }}` <> "Bad" AND `Next_{{ status_column }}` = "Bad" THEN ((cast(`Next_{{ timestamp_column }}` AS double) - cast(`{{ timestamp_column }}` AS double)) / 60) ELSE 0 END AS good_minutes '
         ", CASE WHEN Step == false THEN ((`Event_{{ value_column }}` + `Next_{{ value_column }}`) * 0.5) * good_minutes ELSE (`Event_{{ value_column }}` * good_minutes) END AS twa_value FROM interpolate) "
+        "{% if adaptive_linear_search %}"
+        ",twa AS (SELECT c.`{{ tagname_column }}`, c.`Window{{ timestamp_column }}` AS `{{ timestamp_column }}`, sum(c.twa_value) / sum(c.good_minutes) AS `{{ value_column }}`, coalesce(max(CASE WHEN c.`Step` = false THEN b.BoundarySearchIncomplete ELSE 0 END), 1) AS BoundarySearchIncomplete FROM twa_calculations c LEFT JOIN boundary_status b ON c.`{{ tagname_column }}` = b.`{{ tagname_column }}` GROUP BY c.`{{ tagname_column }}`, c.`Window{{ timestamp_column }}`) "
+        "{% else %}"
         ",twa AS (SELECT `{{ tagname_column }}`, `Window{{ timestamp_column }}` AS `{{ timestamp_column }}`, sum(twa_value) / sum(good_minutes) AS `{{ value_column }}` from twa_calculations GROUP BY `{{ tagname_column }}`, `Window{{ timestamp_column }}`) "
+        "{% endif %}"
+        "{% if adaptive_linear_search %}"
+        ',project AS (SELECT `{{ tagname_column }}`, `{{ timestamp_column }}`, `{{ value_column }}` FROM twa WHERE `{{ timestamp_column }}` BETWEEN to_timestamp("{{ start_datetime }}") AND to_timestamp("{{ end_datetime }}")) '
+        "{% else %}"
         ',project AS (SELECT * FROM twa WHERE `{{ timestamp_column }}` BETWEEN to_timestamp("{{ start_datetime }}") AND to_timestamp("{{ end_datetime }}")) '
+        "{% endif %}"
         "{% if pivot is defined and pivot == true %}"
         "{% if case_insensitivity_tag_search is defined and case_insensitivity_tag_search == true %}"
         ",pivot AS (SELECT * FROM (SELECT `{{ timestamp_column }}`, `{{ value_column }}`, UPPER(`{{ tagname_column }}`) AS `{{ tagname_column }}` FROM project) PIVOT (FIRST(`{{ value_column }}`) FOR `{{ tagname_column }}` IN ("
@@ -1735,10 +2280,10 @@ def _time_weighted_average_query(parameters_dict: dict) -> str:
         "'{{ tag_names[i] }}' AS `{{ tag_names[i] }}`{% if not loop.last %}, {% endif %}"
         "{% endfor %}"
         "{% endif %}"
-        '))) SELECT {% if to_json is defined and to_json == true %}to_json(struct(*), map("timestampFormat", "yyyy-MM-dd\'T\'HH:mm:ss.SSSSSSSSSXXX")) as Value{% else %}*{% endif %} FROM pivot ORDER BY `{{ timestamp_column }}` '
+        '))) SELECT {% if to_json is defined and to_json == true %}{% if adaptive_linear_search %}to_json(named_struct(\'data\', struct(*), \'_TwaBoundarySearchIncomplete\', (SELECT max(BoundarySearchIncomplete) FROM twa WHERE `{{ timestamp_column }}` BETWEEN to_timestamp("{{ start_datetime }}") AND to_timestamp("{{ end_datetime }}"))), map("timestampFormat", "yyyy-MM-dd\'T\'HH:mm:ss.SSSSSSSSSXXX")) as Value{% else %}to_json(struct(*), map("timestampFormat", "yyyy-MM-dd\'T\'HH:mm:ss.SSSSSSSSSXXX")) as Value{% endif %}{% else %}*{% endif %}{% if adaptive_linear_search and not to_json %}, (SELECT max(BoundarySearchIncomplete) FROM twa WHERE `{{ timestamp_column }}` BETWEEN to_timestamp("{{ start_datetime }}") AND to_timestamp("{{ end_datetime }}")) AS _TwaBoundarySearchIncomplete{% endif %} FROM pivot ORDER BY `{{ timestamp_column }}` '
         "{% else %}"
         "{% if display_uom is defined and display_uom == true %}"
-        'SELECT {% if to_json is defined and to_json == true %}to_json(struct(p.`EventTime`, p.`TagName`, p.`Value`, m.`UoM`), map("timestampFormat", "yyyy-MM-dd\'T\'HH:mm:ss.SSSSSSSSSXXX")) as Value{% else %}p.`EventTime`, p.`TagName`, p.`Value`, m.`UoM`{% endif %} FROM project p '
+        'SELECT {% if to_json is defined and to_json == true %}{% if adaptive_linear_search %}to_json(named_struct(\'data\', struct(p.`EventTime`, p.`TagName`, p.`Value`, m.`UoM`), \'_TwaBoundarySearchIncomplete\', (SELECT max(BoundarySearchIncomplete) FROM twa WHERE `{{ timestamp_column }}` BETWEEN to_timestamp("{{ start_datetime }}") AND to_timestamp("{{ end_datetime }}"))), map("timestampFormat", "yyyy-MM-dd\'T\'HH:mm:ss.SSSSSSSSSXXX")) as Value{% else %}to_json(struct(p.`EventTime`, p.`TagName`, p.`Value`, m.`UoM`), map("timestampFormat", "yyyy-MM-dd\'T\'HH:mm:ss.SSSSSSSSSXXX")) as Value{% endif %}{% else %}p.`EventTime`, p.`TagName`, p.`Value`, m.`UoM`{% endif %}{% if adaptive_linear_search and not to_json %}, (SELECT max(BoundarySearchIncomplete) FROM twa WHERE `{{ timestamp_column }}` BETWEEN to_timestamp("{{ start_datetime }}") AND to_timestamp("{{ end_datetime }}")) AS _TwaBoundarySearchIncomplete{% endif %} FROM project p '
         "LEFT OUTER JOIN "
         "{% if metadata_source is defined and metadata_source is not none %}"
         "`{{ metadata_source|lower }}` m ON p.`{{ tagname_column }}` = m.`{{ metadata_tagname_column }}` ORDER BY `{{ tagname_column }}`, `{{ timestamp_column }}` "
@@ -1746,7 +2291,7 @@ def _time_weighted_average_query(parameters_dict: dict) -> str:
         "`{{ business_unit|lower }}`.`sensors`.`{{ asset|lower }}_{{ data_security_level|lower }}_metadata` m ON p.`{{ tagname_column }}` = m.`{{ tagname_column }}` ORDER BY `{{ tagname_column }}`, `{{ timestamp_column }}` "
         "{% endif %}"
         "{% else%}"
-        'SELECT {% if to_json is defined and to_json == true %}to_json(struct(*), map("timestampFormat", "yyyy-MM-dd\'T\'HH:mm:ss.SSSSSSSSSXXX")) as Value{% else %}*{% endif %} FROM project ORDER BY `{{ tagname_column }}`, `{{ timestamp_column }}` '
+        'SELECT {% if to_json is defined and to_json == true %}{% if adaptive_linear_search %}to_json(named_struct(\'data\', struct(*), \'_TwaBoundarySearchIncomplete\', (SELECT max(BoundarySearchIncomplete) FROM twa WHERE `{{ timestamp_column }}` BETWEEN to_timestamp("{{ start_datetime }}") AND to_timestamp("{{ end_datetime }}"))), map("timestampFormat", "yyyy-MM-dd\'T\'HH:mm:ss.SSSSSSSSSXXX")) as Value{% else %}to_json(struct(*), map("timestampFormat", "yyyy-MM-dd\'T\'HH:mm:ss.SSSSSSSSSXXX")) as Value{% endif %}{% else %}*{% endif %}{% if adaptive_linear_search and not to_json %}, (SELECT max(BoundarySearchIncomplete) FROM twa WHERE `{{ timestamp_column }}` BETWEEN to_timestamp("{{ start_datetime }}") AND to_timestamp("{{ end_datetime }}")) AS _TwaBoundarySearchIncomplete{% endif %} FROM project ORDER BY `{{ tagname_column }}`, `{{ timestamp_column }}` '
         "{% endif %}"
         "{% endif %}"
         "{% if limit is defined and limit is not none %}"
@@ -1774,8 +2319,31 @@ def _time_weighted_average_query(parameters_dict: dict) -> str:
         "time_interval_rate": parameters_dict["time_interval_rate"],
         "time_interval_unit": parameters_dict["time_interval_unit"],
         "window_length": parameters_dict["window_length"],
+        "linear_window_length": (
+            parameters_dict.get(
+                "_linear_window_length",
+                (
+                    parameters_dict["window_length"]
+                    if parameters_dict.get(
+                        "window_length_was_provided", "window_length" in parameters_dict
+                    )
+                    else 7
+                ),
+            )
+        ),
+        "adaptive_linear_search": parameters_dict.get("adaptive_linear_search", False)
+        and (
+            parameters_dict["step"] == "false"
+            or (
+                parameters_dict["step"] == "metadata"
+                and parameters_dict.get("step_was_provided", False)
+            )
+        ),
         "include_bad_data": parameters_dict["include_bad_data"],
         "step": parameters_dict["step"],
+        "step_was_provided": parameters_dict.get(
+            "step_was_provided", "step" in parameters_dict
+        ),
         "pivot": parameters_dict.get("pivot", None),
         "display_uom": parameters_dict.get("display_uom", False),
         "limit": parameters_dict.get("limit", None),
