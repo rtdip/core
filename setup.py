@@ -31,8 +31,10 @@ INSTALL_REQUIRES = [
     "setuptools>=68.0.0",
     # Note: turbodbc is no longer inherently supported. If needed, install manually or use v0.14.4 or under.
     # "turbodbc>=4.5.0",
-    "databricks-sql-connector>=3.6.0,<3.7.0",
-    "pyarrow>=14.0.1,<17.0.0",
+    "databricks-sql-connector[pyarrow]>=4.7.0,<5.0.0",
+    "pyarrow>=23.0.1",
+    "oauthlib>=4.0.1,<5.0.0",
+    "thrift>=0.24.0",
     "azure-core>=1.38.0,<2.0.0",
     "azure-identity>=1.25.1,<2.0.0",
     "pandas>=2.0.1,<2.3.0",
