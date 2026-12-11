@@ -19,6 +19,8 @@ together rather than retaining the connector 3.6.x constraints. Python 3.11 and
 The PySpark extra requires PySpark 3.5.10 or later within the 3.5 series and
 Delta Lake 3.2.0. The conda environment installs PySpark and gRPC through pip to
 avoid native library conflicts with conda Arrow.
+PySpark 3.5.10's pandas API (`pyspark.pandas`) cannot be imported with NumPy 2;
+it is not supported with this dependency combination.
 
 For more information refer to this [documentation](https://docs.databricks.com/dev-tools/python-sql-connector.html) and for the specific implementation within the RTDIP SDK, refer to this [link](https://www.rtdip.io/sdk/code-reference/query/connectors/db-sql-connector/).
 
