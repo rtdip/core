@@ -48,8 +48,6 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         python-version: ["3.12"]
-        pyspark: ["3.5.3"]
-        delta-spark: ["3.0.0"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -79,8 +77,6 @@ jobs:
           environment-file: environment.yml
           create-args: >-
             python=${{ matrix.python-version }}
-            pyspark=${{ matrix.pyspark }}
-            delta-spark=${{ matrix.delta-spark }}
           cache-environment: true
 
       - name: Test

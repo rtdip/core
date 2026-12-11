@@ -12,13 +12,13 @@ Enables connectivity to Databricks using the [Databricks SQL Connector](https://
 
 RTDIP uses Databricks SQL Connector 4.7 or later within the 4.x series, with its
 `pyarrow` extra enabled for Arrow result fetching. SDK dependencies require
-PyArrow 23.0.1 or later, OAuthLib 4.0.1 or later within the 4.x series, and
-Thrift 0.24.0 or later. Upgrade the SDK
-and resolve its dependencies together rather than retaining the connector 3.6.x
-constraints. Python 3.10, 3.11, and 3.12 remain supported.
-The conda environment installs the connector and OAuthLib through pip for
-Python 3.10 compatibility, and gRPC through pip to avoid native library
-conflicts with conda Arrow.
+PyArrow 26.0.1 or later, NumPy 2.x, OAuthLib 4.0.1 or later within the 4.x
+series, and Thrift 0.24.0 or later. Upgrade the SDK and resolve its dependencies
+together rather than retaining the connector 3.6.x constraints. Python 3.11 and
+3.12 are supported; Python 3.10 users must upgrade Python to use this release.
+The PySpark extra requires PySpark 3.5.10 or later within the 3.5 series and
+Delta Lake 3.2.0. The conda environment installs PySpark and gRPC through pip to
+avoid native library conflicts with conda Arrow.
 
 For more information refer to this [documentation](https://docs.databricks.com/dev-tools/python-sql-connector.html) and for the specific implementation within the RTDIP SDK, refer to this [link](https://www.rtdip.io/sdk/code-reference/query/connectors/db-sql-connector/).
 

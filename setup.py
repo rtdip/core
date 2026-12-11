@@ -32,12 +32,13 @@ INSTALL_REQUIRES = [
     # Note: turbodbc is no longer inherently supported. If needed, install manually or use v0.14.4 or under.
     # "turbodbc>=4.5.0",
     "databricks-sql-connector[pyarrow]>=4.7.0,<5.0.0",
-    "pyarrow>=23.0.1",
+    "pyarrow>=26.0.1",
+    "numpy>=2.0.0,<3.0.0",
     "oauthlib>=4.0.1,<5.0.0",
     "thrift>=0.24.0",
     "azure-core>=1.38.0,<2.0.0",
     "azure-identity>=1.25.1,<2.0.0",
-    "pandas>=2.0.1,<2.3.0",
+    "pandas>=2.2.3,<2.3.0",
     "jinja2>=3.1.6,<4.0.0",
     "importlib_metadata>=7.0.0,<9.0.0",
     "semver>=3.0.0,<4.0.0",
@@ -52,8 +53,8 @@ INSTALL_REQUIRES = [
 ]
 
 PYSPARK_PACKAGES = [
-    "pyspark>=3.3.0,<3.6.0",
-    "delta-spark>=2.2.0,<3.2.1",
+    "pyspark>=3.5.10,<3.6.0",
+    "delta-spark>=3.2.0,<3.2.1",
 ]
 
 PIPELINE_PACKAGES = [
@@ -69,13 +70,12 @@ PIPELINE_PACKAGES = [
     "eth-typing>=5.0.1,<6.0.0",
     "polars[deltalake]>=0.18.8,<1.0.0",
     "delta-sharing>=1.0.0,<1.1.0",
-    "xarray>=2023.1.0,<2023.8.0",
+    "xarray>=2024.6.0,<2025.0.0",
     "ecmwf-api-client>=1.6.3,<2.0.0",
     "netCDF4>=1.6.4,<2.0.0",
     "joblib>=1.3.2,<2.0.0",
     "sqlparams>=5.1.0,<6.0.0",
     "entsoe-py>=0.5.10,<1.0.0",
-    "numpy>=1.23.4,<2.0.0",
 ]
 
 EXTRAS_DEPENDENCIES: dict[str, list[str]] = {
@@ -91,7 +91,6 @@ setup(
     classifiers=[
         "License :: OSI Approved :: Apache Software License",
         "Programming Language :: Python :: 3",
-        "Programming Language :: Python :: 3.10",
         "Programming Language :: Python :: 3.11",
         "Programming Language :: Python :: 3.12",
     ],
@@ -104,7 +103,7 @@ setup(
     package_dir={"": "src/sdk/python"},
     include_package_data=True,
     packages=find_packages(where="src/sdk/python"),
-    python_requires=">=3.10, <3.13",
+    python_requires=">=3.11, <3.13",
     install_requires=INSTALL_REQUIRES,
     extras_require=EXTRAS_DEPENDENCIES,
     setup_requires=["pytest-runner", "setuptools_scm"],
