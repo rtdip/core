@@ -17,8 +17,8 @@ series, and Thrift 0.24.0 or later. Upgrade the SDK and resolve its dependencies
 together rather than retaining the connector 3.6.x constraints. Python 3.11 and
 3.12 are supported; Python 3.10 users must upgrade Python to use this release.
 The PySpark extra requires PySpark 3.5.10 or later within the 3.5 series and
-Delta Lake 3.2.0. The conda environment installs PySpark and gRPC through pip to
-avoid native library conflicts with conda Arrow.
+Delta Lake 3.3.3 or later within the 3.3 series. The conda environment installs
+PySpark and gRPC through pip to avoid native library conflicts with conda Arrow.
 PySpark 3.5.10's pandas API (`pyspark.pandas`) cannot be imported with NumPy 2;
 it is not supported with this dependency combination.
 

@@ -54,7 +54,7 @@ INSTALL_REQUIRES = [
 
 PYSPARK_PACKAGES = [
     "pyspark>=3.5.10,<3.6.0",
-    "delta-spark>=3.2.0,<3.2.1",
+    "delta-spark>=3.3.3,<3.4.0",
 ]
 
 PIPELINE_PACKAGES = [
