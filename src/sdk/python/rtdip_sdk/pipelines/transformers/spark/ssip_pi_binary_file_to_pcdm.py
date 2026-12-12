@@ -62,6 +62,7 @@ class SSIPPIBinaryFileToPCDMTransformer(TransformerInterface):
     @staticmethod
     def libraries():
         libraries = Libraries()
+        libraries.add_pypi_library(get_default_package("numpy"))
         libraries.add_pypi_library(get_default_package("pyarrow"))
         libraries.add_pypi_library(get_default_package("pandas"))
         return libraries

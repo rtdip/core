@@ -12,9 +12,9 @@ azure-core>=1.38.0,<2.0.0
 azure-identity==1.25.1
 oauthlib>=4.0.1,<5.0.0
 thrift>=0.24.0
-pandas>=2.0.1,<2.3.0
-numpy==1.26.4
-pyarrow>=23.0.1
+pandas>=2.2.3,<2.3.0
+numpy==2.2.6
+pyarrow==26.0.1
 urllib3>=2.6.3,<3.0.0
 werkzeug>=3.1.5,<4.0.0
 jinja2==3.1.6

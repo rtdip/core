@@ -45,8 +45,9 @@ def test_ssip_binary_file_to_pcdm_setup():
     assert ssip_pi_binary_file_to_pcdm.libraries() == Libraries(
         maven_libraries=[],
         pypi_libraries=[
-            PyPiLibrary(name="pyarrow", version="14.0.2", repo=None),
-            PyPiLibrary(name="pandas", version="2.0.1", repo=None),
+            PyPiLibrary(name="numpy", version="2.2.6", repo=None),
+            PyPiLibrary(name="pyarrow", version="26.0.1", repo=None),
+            PyPiLibrary(name="pandas", version="2.2.3", repo=None),
         ],
         pythonwheel_libraries=[],
     )

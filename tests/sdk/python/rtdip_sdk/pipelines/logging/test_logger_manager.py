@@ -12,8 +12,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import pytest
+import inspect
+import subprocess
+import sys
+
 from src.sdk.python.rtdip_sdk.pipelines.logging.logger_manager import LoggerManager
+
+
+def test_logger_manager_without_spark():
+    code = (
+        "import runpy, sys; "
+        "manager = runpy.run_path(sys.argv[1])['LoggerManager'](); "
+        "assert manager.create_logger('standalone').name == 'standalone'"
+    )
+    subprocess.run(
+        [sys.executable, "-S", "-c", code, inspect.getfile(LoggerManager)],
+        check=True,
+    )
 
 
 def test_logger_manager_basic_function():

@@ -254,7 +254,7 @@ def test_pjm_daily_pricing_iso_read_real_time(
         pd.read_csv(
             StringIO(expected_rt_data),
             parse_dates=["StartTime"],
-        ).replace({np.NAN: None}),
+        ).replace({np.nan: None}),
         schema=PJM_PRICING_SCHEMA,
     )
 
@@ -295,7 +295,7 @@ def test_pjm_daily_pricing_iso_read_day_ahead(
         pd.read_csv(
             StringIO(expected_dh_data),
             parse_dates=["StartTime"],
-        ).replace({np.NAN: None}),
+        ).replace({np.nan: None}),
         schema=PJM_PRICING_SCHEMA,
     )
 
