@@ -37,7 +37,8 @@ on:
         type: string
     secrets:
       SONAR_TOKEN:
-        required: true
+        # Optional while the SonarCloud scan is disabled.
+        required: false
 
 jobs:
   job_test_python_pyspark_latest_version:
