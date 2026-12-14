@@ -38,8 +38,6 @@ jobs:
 
   job_build_python_package_and_docker_container:
     runs-on: ubuntu-latest
-    env:
-      API_IMAGE_VERSION: 0.14.5-rc0
     needs:
       [job_run_unit_tests_and_sonarqube, job_run_unit_tests_previous_versions]
     permissions:
@@ -138,7 +136,7 @@ jobs:
           images: |
             rtdip/prerelease
           tags: |
-            type=semver,pattern={{version}},prefix=api-azure-,value=${{ env.API_IMAGE_VERSION }}
+            type=semver,pattern={{version}},prefix=api-azure-,value=${{ steps.next_ver.outputs.rtdip_sdk_next_ver }}
 
       - name: Build and push Docker images
         uses: docker/build-push-action@v3
