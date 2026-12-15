@@ -15,9 +15,6 @@
 import logging
 
 
-from pyspark.pandas.usage_logging.usage_logger import get_logger
-
-
 class LoggerManager:
     """
     Manages creation and storage of all loggers in the application. This is a singleton class.
